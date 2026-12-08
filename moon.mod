@@ -1,6 +1,6 @@
 name = "2227057182/moonbit-lowprec"
 
-version = "0.15.0"
+version = "0.15.1"
 
 readme = "README.md"
 

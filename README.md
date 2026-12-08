@@ -437,6 +437,18 @@ and all 256 of `E5M2`, each with its exact value and a marker for NaN or
 infinity. A caller porting either format to another language can compare
 against those rows without running this code.
 
+## Licensing
+
+The code in this repository is Apache-2.0. Parts of it are ports of
+llama.cpp's `ggml-quants.c` — `k4_scale_min` from `get_scale_min_k4`, and the
+`Q2_K` through `Q6_K` block decoders — and llama.cpp is MIT licensed. Those
+portions are used under the MIT terms, whose text and copyright line
+(`Copyright (c) 2023-2026 The ggml authors`) are kept verbatim in
+`THIRD_PARTY/llama.cpp/LICENSE`, together with `NOTICE.md` mapping each derived
+function to its upstream counterpart. No C source is vendored or linked; the
+rest of the project, including the 16-bit float arithmetic, fixed-point, fp8,
+conversions and quantizers' surrounding layer, is original and Apache-2.0 only.
+
 ## Roadmap
 
 - 0.11: `E4M3` and `E5M2`, each checked pattern by pattern against a rational

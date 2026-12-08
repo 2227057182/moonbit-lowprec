@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.15.1 — 2026-12-08
+
+Licensing fix. The K-quant readers carry code ported from llama.cpp's
+`ggml-quants.c`, which is MIT licensed, and the repository held only the
+Apache-2.0 text.
+
+- `THIRD_PARTY/llama.cpp/LICENSE` holds the upstream MIT text verbatim, with
+  the copyright line `Copyright (c) 2023-2026 The ggml authors`.
+- `THIRD_PARTY/llama.cpp/NOTICE.md` maps every derived function to its
+  upstream counterpart and states what was not taken (no C source vendored or
+  linked).
+- `gguf.mbt`, `gguf_write.mbt`, `tools/emit_gguf_test.py` and
+  `tools/make_gguf_fixtures.py` now say in their headers which parts are ports
+  and point at the notice.
+- `README.md` gains a Licensing section. The project stays Apache-2.0; the
+  MIT terms apply to the derived portions, which is what the MIT condition
+  asks for.
+- No behaviour change: 88 tests still pass on `wasm`, `wasm-gc` and `js`.
+
 ## 0.15.0 — 2026-11-27
 
 The writing path: containers can now be produced, not only read, and filled

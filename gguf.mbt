@@ -7,6 +7,13 @@
 ///
 /// Supported tensor types: 0 (`F32`) and 2 (`Q4_0`). Anything else is
 /// reported with a byte size of zero instead of being guessed at.
+///
+/// The block decoders follow llama.cpp's `ggml-quants.c`, which is MIT
+/// licensed: `k4_scale_min` is a port of `get_scale_min_k4`, and the Q2_K,
+/// Q3_K, Q4_K, Q5_K and Q6_K branches follow the matching
+/// `dequantize_row_*` functions. The MIT text and the per-function mapping
+/// are in `THIRD_PARTY/llama.cpp/`. Everything else in this file is original
+/// and carries the Apache-2.0 terms in the root `LICENSE`.
 
 /// The 24-byte fixed part of a GGUF file: magic, version, and the two counts.
 /// Enough to identify a file and size it before deciding to parse the rest,

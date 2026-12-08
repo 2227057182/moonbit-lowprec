@@ -5,6 +5,10 @@ retyped, so the test cannot drift from the fixtures it claims to check. The
 dequantization below is a second implementation written from the block layouts
 alone, independent of the MoonBit code under test.
 
+`k4_scale_min` and the Q2_K..Q6_K decoders are written from llama.cpp's
+`ggml-quants.c`, which is MIT licensed; the notice is in
+`THIRD_PARTY/llama.cpp/`.
+
     python3 tools/emit_gguf_test.py <path-to-real.gguf>
 """
 

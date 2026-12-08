@@ -16,6 +16,10 @@ Two outputs:
    reader, then embedded in the test.
 
     python3 tools/make_gguf_fixtures.py <path-to-real.gguf>
+
+The quantized block writers follow the field layouts of llama.cpp's
+`ggml-quants.c`, which is MIT licensed; the notice is in
+`THIRD_PARTY/llama.cpp/`.
 """
 
 import hashlib

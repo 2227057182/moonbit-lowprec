@@ -2,6 +2,10 @@
 /// writing: `Q8_0` and `Q4_0`. Together with the reader they close the loop —
 /// bytes a caller builds here parse back with the same tensor table, and a
 /// file written here is readable by llama.cpp's own tools.
+///
+/// The two quantizers follow the block layouts and the round-half-away-from-zero
+/// rule of llama.cpp's `ggml-quants.c`, which is MIT licensed; the notice is in
+/// `THIRD_PARTY/llama.cpp/`.
 
 /// One tensor to write: its name, shape, ggml type and payload bytes. The
 /// payload must already match the type, since the writer does not quantize

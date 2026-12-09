@@ -137,19 +137,37 @@ before it touches a block, so a container with a correct tensor table and no
 pairs parses here and is still refused there. Both are written now.
 
 What is still not written, stated rather than implied: float metadata (read
-as `Other` with its type id), and the `Q4_K` / `Q5_K` payloads. `Q8_0`, `Q4_0`
-and now `Q6_K` have quantizers.
+as `Other` with its type id), and the three legacy blocks (`Q4_1`, `Q5_1`,
+`Q8_1`). Every K-quant type the reader accepts now has a quantizer: `Q2_K` and
+`Q3_K` are the remaining two, and they are read-only.
 
-The `Q6_K` writer deserves a note on scope, because it is the one place where
-this project produces a block whose bytes cannot be compared with llama.cpp's.
-llama.cpp quantizes each group by searching several scales and keeping the
-least-squares winner; the writer here rounds a single scale per group. Matching
-would mean reproducing that search in the same float arithmetic, and a writer
-that is bit-identical but unreadable would serve nobody. What is claimed is
-narrower: the block is a legal `Q6_K` block, the official package reads it,
-every weight comes back within `max / 62`, and every returned value equals the
-one the documented rule predicts. Whether the search is worth porting is a
-question about compression ratio, not about the format.
+`Q4_K` and `Q5_K` are worth one note because their blocks carry a min as well
+as a scale. A weight comes back as `d * sc * q - dmin * m`, which makes each
+group of 32 a floor plus a step — and makes the min directional: it can raise a
+group's floor toward zero, never push it below. Data centred on zero is the case
+that fits; a group entirely above zero has a floor of zero and must reach its
+top with the codes alone. The ramp used in the tests has four such groups, which
+is why `Q4_K` spends 0.016 there and `Q5_K` only 0.0079. Both numbers are the
+bound the format implies, not a defect.
+
+The first version of that writer sized each group by its range instead of its
+distance above the floor. On data straddling zero the two are the same, so the
+ramp's negative half looked right; on the positive half every group clipped to
+code 15 and the error reached 0.377. Two things caught it — a unit test that
+re-derives each code from the unpacked sub-scale and min, and a checker that
+fails if the official package's value is not the predicted multiple. A bound
+alone would have passed, because 0.377 still looks like a plausible weight.
+
+The `Q6_K` writer deserves the same note on scope, because it is the one place
+where this project produces a block whose bytes cannot be compared with
+llama.cpp's. llama.cpp quantizes each group by searching several scales and
+keeping the least-squares winner; the writer here rounds a single scale per
+group. Matching would mean reproducing that search in the same float arithmetic,
+and a writer that is bit-identical but unreadable would serve nobody. What is
+claimed is narrower: the block is a legal `Q6_K` block, the official package
+reads it, every weight comes back within `max / 62`, and every returned value
+equals the one the documented rule predicts. Whether the search is worth porting
+is a question about compression ratio, not about the format.
 
 The `Q6_K` layout is also where the packing rule bites: a 6-bit code is split
 across a nibble and a two-bit field, so an exchange rate between them is easy

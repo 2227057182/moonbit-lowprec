@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.19.0 — 2026-12-09
+
+The other four K-quant super-blocks can now be written. `quantize_q4_k` and
+`quantize_q5_k` produce the formats whose blocks carry a min alongside a scale,
+so the write side covers every K-quant type the reader accepts.
+
+- `quantize_q4_k(values)` — 144 bytes per 256 weights: two f16 scales, twelve
+  packed bytes with eight 6-bit sub-scales and eight 6-bit mins, 128 nibble
+  bytes. `quantize_q5_k` is the same block plus 32 bytes of fifth bits, at 176.
+- The twelve scale bytes are the inverse of `k4_scale_min`: sub-scales 0..3 in
+  the low six bits of bytes 0..3, mins 0..3 in bytes 4..7, and for 4..7 the low
+  nibbles of bytes 8..11 with the top two bits folded back into bytes 0..3 and
+  4..7. The writer is checked against a second implementation of that layout in
+  `tools/check_kquant.py`, which unpacks the bytes itself.
+- A weight comes back as `d * sc * q - dmin * m`, so a group is a floor plus a
+  step, and the min can only raise the floor. The rule: `dmin = lower / 63` for
+  the deepest excursion below zero, `m` that group's share of it, `need` the
+  largest `gmax + dmin * m`, `d = need / (63 * qmax)`, sub-scale 63 for the
+  group that set `need` and proportional elsewhere. The error is at most half a
+  step.
+- The first version sized each group by its range, which is right for data
+  around zero and wrong for a group entirely above it: the floor there is zero,
+  so a range-sized step cannot reach the top, and every positive group clipped
+  to code 15 — 0.377 of error on the ramp. The unit test caught it.
+- `emit-gguf-q4k` and `emit-gguf-q5k` print the container, both scales and the
+  eight unpacked pairs; `tools/check_kquant.py` reads either one with the
+  official package and asserts the bound and the predicted code per value. On
+  the ramp: `Q4_K` 0.0160151 against 0.0166726, `Q5_K` 0.00790071 against
+  0.00806594. Containers checked in as `container_q4k.gguf` (368 bytes) and
+  `container_q5k.gguf` (400 bytes).
+- 107 tests pass on `wasm`, `wasm-gc` and `js`; five are new.
+
 ## 0.18.0 — 2026-12-09
 
 The first K-quant writer. The reader could take apart all five llama.cpp

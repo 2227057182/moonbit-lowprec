@@ -1,12 +1,12 @@
 # moonbit-lowprec
 
-Low-precision numeric types for MoonBit. Version 0.18.0 ships **IEEE 754
+Low-precision numeric types for MoonBit. Version 0.19.0 ships **IEEE 754
 binary16**, **bfloat16**, **fixed-point**, **affine quantization**, the two
 **8-bit floats** with **product, sum and dot product**, a **GGUF container
 reader** down to the K-quant
 super-blocks and a **writer** that emits a complete version 3 file — metadata
 included — whose output llama.cpp's own Python tooling opens, with the
-**Q8_0, Q4_0 and Q6_K quantizers** that fill it. It includes
+**Q8_0, Q4_0, Q6_K, Q4_K and Q5_K quantizers** that fill it. It includes
 correctly rounded **addition, subtraction,
 multiplication and division** on both 16-bit float types — computed on the
 significand with no floating-point instruction — **direct conversions** between
@@ -311,6 +311,56 @@ two-bit field, produces a value that is not that multiple — which is how the
 first version failed, having OR-ed a 6-bit code into a nibble without masking
 it. The container is checked in as `container_q6k.gguf`.
 
+### Writing the two formats with a min
+
+`Q4_K` and `Q5_K` are the same block twice: two binary16 scales, twelve packed
+bytes holding eight 6-bit sub-scales and eight 6-bit mins, then 128 nibble
+bytes, plus 32 more bytes for the fifth bit when the codes are 5-bit. A weight
+comes back as `d * sc * q - dmin * m`, so each group of 32 is described by a
+floor and a step rather than a single scale — which also means the min is not
+free: it can only push the floor up, never down.
+
+The rule here follows from that. `lower` is the furthest any group reaches
+below zero and `m` the share of it that group needs; `need` is the largest
+distance any group has to cover above its own floor, namely `gmax + dmin * m`.
+Then `dmin = lower / 63`, `d = need / (63 * qmax)`, sub-scale `63` for the group
+that set `need` and a proportional one for the rest. A group of zero range keeps
+63, the finest step, which is what makes a constant block come back as itself.
+
+The consequence is visible, and worth stating rather than hiding: on the ramp
+below, groups 4 to 7 are entirely positive, so their floor is zero and their
+codes must reach the value from there. `Q4_K` spends 15 codes on that and gets
+0.016; `Q5_K` spends 31 and gets 0.0079. Real weights straddle zero, which is
+the case the min was designed for.
+
+```
+$ moon run cmd/main --target wasm -- emit-gguf-q4k
+gguf v3 kv=3 tensors=1 bytes=368 block=144
+  d=0x1056 dmin=0x2010
+  scales/mins=15/63 15/47 16/32 16/16 15/0 31/0 47/0 63/0 
+$ python tools/check_kquant.py out/q4k.txt
+container 368 bytes, tensor block_q4_k, 256 values
+  d = 0.00052928925, dmin = 0.0079345703
+  sub-scales [15, 15, 16, 16, 15, 31, 47, 63]
+  mins       [63, 47, 32, 16, 0, 0, 0, 0]
+  max error 0.0160151, rms 0.00498905, bound 0.0166726
+  every value is the code the documented rule predicts
+```
+
+`check_kquant.py` unpacks the twelve scale bytes from the container with the
+reader's own rule instead of trusting the printer, and then asserts the same two
+things as the `Q6_K` check: the error bound, and every value equal to the code
+the rule predicts. The same script runs on `out/q5k.txt` (400 bytes, error
+0.00790071 against 0.00806594). Both containers are checked in as
+`container_q4k.gguf` and `container_q5k.gguf`.
+
+Correcting the first version of this writer is what turned the rule around. It
+sized each group by its range, which is right for data that straddles zero and
+wrong for a group that sits entirely above it: the floor is zero there, so a
+range-sized step cannot reach the top, and the top of every positive group
+clipped to code 15 — a 0.377 error on the ramp. The unit test caught it; the
+bound on the official reader's values now fails loudly if it comes back.
+
 ### Conversions between the formats
 
 The formats convert directly, with integer arithmetic on the patterns rather
@@ -332,7 +382,7 @@ each direction for the fp8 pair.
 
 ## Correctness evidence
 
-`moon test` runs one hundred and two tests on `wasm`, `wasm-gc` and `js`, all passing.
+`moon test` runs one hundred and seven tests on `wasm`, `wasm-gc` and `js`, all passing.
 
 Exhaustive checks, not samples:
 
@@ -390,6 +440,11 @@ Exhaustive checks, not samples:
     the `max / 62` bound of 0.00806452. Two blocks an order of magnitude apart
     keep separate scales — 0.00012695789 against 0.0012695789 — so a shared
     scale cannot hide in a uniform test.
+17. **Q4_K and Q5_K write-back**: the same ramp through both formats, read by
+    the official package, values 0.0160151 and 0.00790071 off the input against
+    bounds of 0.0166726 and 0.00806594, and every value again the code the rule
+    predicts. The checker unpacks the twelve scale bytes itself, so the packed
+    six-bit fields are verified against a second implementation of the layout.
 
 Targeted tests cover hand-checked rounding directions, division, per-channel
 parameters, integer dot products, clamp edges, SNR agreement with an
@@ -496,8 +551,9 @@ one of them.
 quantization arithmetic is inspectable rather than opaque. `q4_0` takes a
 sixteen-bit scale and sixteen packed bytes, `gguf` takes a whole container
 as hex, `emit-gguf` writes a 338-byte container with its metadata and prints
-the hex so a reader elsewhere can open it, `emit-gguf-q6k` does the same for a
-434-byte container holding one `Q6_K` block, `verify` re-checks the published
+the hex so a reader elsewhere can open it, `emit-gguf-q6k`, `emit-gguf-q4k`
+and `emit-gguf-q5k` do the same for a 434-, 368- and 400-byte container holding
+one K-quant block, `verify` re-checks the published
 vectors, `selftest` runs seven built-in checks.
 
 ```
@@ -583,8 +639,12 @@ conversions and quantizers' surrounding layer, is original and Apache-2.0 only.
 - 0.18: `quantize_q6_k`, the first K-quant writer — a 210-byte super-block
   with per-group sub-scales, its error bounded at `max / 62` and its bytes read
   back by the official package
-- later: the `Q4_K` and `Q5_K` writers, and a quantization search that matches
-  llama.cpp's least-squares choice rather than rounding a single scale
+- 0.19: `quantize_q4_k` and `quantize_q5_k`, the formats whose blocks carry a
+  min as well as a scale, closing the write side of every K-quant type the
+  reader accepts
+- later: a quantization search that matches llama.cpp's least-squares choice
+  rather than rounding a single scale, and the legacy `Q4_1` / `Q5_1` / `Q8_1`
+  blocks
 
 ## License
 

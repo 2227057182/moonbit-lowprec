@@ -14,7 +14,7 @@ moon test --target js
 Expected: `moon check` finishes with no errors; on 0.1.20261023 no warnings,
 on 0.1.20261104 the only output is the deprecation notice for
 `Double::from_int` / `Int64::from_int`. Each test run prints
-`Total tests: 102, passed: 102, failed: 0`. The command-line inspector
+`Total tests: 107, passed: 107, failed: 0`. The command-line inspector
 reproduces the numbers quoted in the proposal:
 
 ```sh
@@ -81,6 +81,38 @@ container 434 bytes, tensor block_q6_k, 256 values
 ```
 
 The same bytes are checked in as `container_q6k.gguf`.
+
+## The two formats with a min
+
+`Q4_K` and `Q5_K` are checked by the same script, which tells them apart by the
+block size the emitter prints:
+
+```sh
+moon run cmd/main --target wasm -- emit-gguf-q4k > out/q4k.txt
+moon run cmd/main --target wasm -- emit-gguf-q5k > out/q5k.txt
+python tools/check_kquant.py out/q4k.txt
+python tools/check_kquant.py out/q5k.txt
+```
+
+`check_kquant.py` unpacks the twelve scale bytes from the container with the
+reader's rule rather than reading them out of the emitter's output, so the
+packed six-bit fields are compared with a second implementation. It then asks
+the official package for the values and asserts the bound (half the largest
+step) and the predicted code per weight.
+
+Expected output:
+
+```
+container 368 bytes, tensor block_q4_k, 256 values
+  d = 0.00052928925, dmin = 0.0079345703
+  sub-scales [15, 15, 16, 16, 15, 31, 47, 63]
+  mins       [63, 47, 32, 16, 0, 0, 0, 0]
+  max error 0.0160151, rms 0.00498905, bound 0.0166726
+  every value is the code the documented rule predicts
+```
+
+and for `Q5_K`, 400 bytes, `max error 0.00790071, bound 0.00806594`. The
+containers are checked in as `container_q4k.gguf` and `container_q5k.gguf`.
 
 `python tools/make_gguf.py` is deterministic: it writes 324 bytes, and the
 same hex string is the one embedded in `gguf_wbtest.mbt`, so the fixture
@@ -273,6 +305,15 @@ literals.
 - `each q6k super-block carries its own scale` — 512 values in two blocks an
   order of magnitude apart, with the two f16 scales 10x apart and both blocks
   inside the bound.
+- `a written q4k block lands on the codes its rule predicts` and the same for
+  `q5k` — the packers re-derive every code from the unpacked sub-scale and min,
+  then compare the reader's value with `step * q - offset` to a millionth.
+- `a k-quant block of zeros is all zero bytes` — no stray scale or min.
+- `a k-quant block of one repeated value keeps it` — the zero-range fallback:
+  sub-scale 63 and every code at `qmax`, so the reader returns 0.75 rather than
+  a zero block.
+- `each k-quant super-block carries its own two scales` — the same 10x check on
+  the scale field of `Q4_K`.
 
 ## Where the reference values come from
 

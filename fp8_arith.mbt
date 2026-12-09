@@ -185,3 +185,40 @@ pub fn e5m2_dot(a : Array[E5M2], b : Array[E5M2]) -> Float {
   }
   Float::from_double(acc)
 }
+/// `E4M3` quotient, by long division on the significands: a 24-bit head, a
+/// sticky bit carried in the lowest position, then a single encode.
+///
+/// `E4M3` has no infinity, so the case IEEE 754 would answer with one is
+/// answered the way this format already answers overflow: a nonzero dividend
+/// over zero saturates to 448 with the quotient's sign, and `0 / 0` is NaN.
+pub fn E4M3::div(self : E4M3, other : E4M3) -> E4M3 {
+  let pa = e4m3_parts(self.bits)
+  let pb = e4m3_parts(other.bits)
+  if pa.kind == 2 || pb.kind == 2 {
+    return e4m3_nan()
+  }
+  let sign = pa.sign ^ pb.sign
+  if pb.kind == 3 {
+    if pa.kind == 3 {
+      return e4m3_nan()
+    }
+    return E4M3::from_bits((sign << 7) | 0x7E)
+  }
+  if pa.kind == 3 {
+    return E4M3::from_bits(sign << 7)
+  }
+  let num = pa.m << 24
+  let den = pb.m
+  let q = num / den
+  let r = num % den
+  let sticky = if r != Int64::from_int(0) { Int64::from_int(1) } else { Int64::from_int(0) }
+  let qq = (q << 1) | sticky
+  E4M3::from_bits((sign << 7) | e4m3_field(qq, pa.e - pb.e - 25))
+}
+
+/// `E5M2` quotient: ordinary IEEE 754, so the shared core serves it — a nonzero
+/// dividend over zero is infinity, `0 / 0` is NaN, and `infinity / infinity` is
+/// NaN.
+pub fn E5M2::div(self : E5M2, other : E5M2) -> E5M2 {
+  E5M2::from_bits(fp_div_bits(self.bits, other.bits, 2, 5, 15))
+}

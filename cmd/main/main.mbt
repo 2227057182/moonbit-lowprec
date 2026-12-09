@@ -10,7 +10,7 @@ fn usage() -> Unit {
   println("  arith <f16|bf16> <a_bits> <b_bits>   the four operations on a pair")
   println("  fp8 <e4m3|e5m2> <bits>  decode an 8-bit float pattern")
   println("  convert <from> <to> <bits>  convert between f16, bf16, e4m3 and e5m2")
-  println("  fp8-sweep <e4m3|e5m2> <mul|add|sub>  every one of the 65536 operand pairs")
+  println("  fp8-sweep <e4m3|e5m2> <mul|add|sub|div>  every one of the 65536 operand pairs")
   println("  emit-gguf                write a container with metadata and print its hex")
   println("  emit-gguf-q6k            the same with a Q6_K tensor, 210 bytes of codes")
   println("  emit-gguf-q4k            the same with a Q4_K tensor, 144 bytes")
@@ -705,6 +705,7 @@ fn show_fp8_sweep(kind : String, op : String) -> Unit {
           "mul" => x.mul(y).bits()
           "add" => x.add(y).bits()
           "sub" => x.sub(y).bits()
+          "div" => x.div(y).bits()
           _ => 0
         }
       } else {
@@ -714,6 +715,7 @@ fn show_fp8_sweep(kind : String, op : String) -> Unit {
           "mul" => x.mul(y).bits()
           "add" => x.add(y).bits()
           "sub" => x.sub(y).bits()
+          "div" => x.div(y).bits()
           _ => 0
         }
       }

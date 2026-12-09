@@ -132,7 +132,35 @@ def ref_sub(a, b, fmt):
     return ref_add(a, b ^ 0x80, fmt)
 
 
-OPS = {"mul": ref_mul, "add": ref_add, "sub": ref_sub}
+def ref_div(a, b, fmt):
+    """One exact quotient, rounded once. `E4M3` has no infinity, so a nonzero
+    dividend over zero saturates there, the answer the format already gives to
+    overflow, while `E5M2` follows IEEE 754."""
+    f = FORMATS[fmt]
+    ka, sa, va = decode(a, fmt)
+    kb, sb, vb = decode(b, fmt)
+    if ka == "nan" or kb == "nan":
+        return f["nan"]
+    sign = sa ^ sb
+    if f["has_inf"]:
+        if ka == "inf" and kb == "inf":
+            return f["nan"]
+        if ka == "inf":
+            return (sign << 7) | 0x7C
+        if kb == "inf":
+            return sign << 7
+        if vb == 0:
+            return f["nan"] if va == 0 else ((sign << 7) | 0x7C)
+    else:
+        if vb == 0:
+            return f["nan"] if va == 0 else ((sign << 7) | f["max_bits"])
+    if va == 0:
+        return sign << 7
+    kind, bits = round_magnitude(abs(va / vb), fmt)
+    if kind == "inf":
+        return (sign << 7) | 0x7C
+    return (sign << 7) | bits
+OPS = {"mul": ref_mul, "add": ref_add, "sub": ref_sub, "div": ref_div}
 
 
 def read_table(path):

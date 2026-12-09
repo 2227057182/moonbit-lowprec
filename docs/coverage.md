@@ -82,15 +82,19 @@ the NaN share an all-ones exponent.
 
 The arithmetic on these formats is a separate question, and the answer is not
 "missing because nobody thought of it". `xfp8` stores 8-bit floats and converts
-them; a search of the index for a product or a sum over `e4m3` or `e5m2`
-returns nothing, in the same way that binary16 had a conversion path but no
-arithmetic. The reason is worth stating plainly, because it decides how much
+them; a search of the index for a product, a sum or a quotient over `e4m3` or
+`e5m2` returns nothing, in the same way that binary16 had a conversion path but
+no arithmetic. The reason is worth stating plainly, because it decides how much
 value a dot product here can carry: fp8 is a storage format in inference, and
 the multiply itself is not where the difficulty is — the difficulty is the
 single rounding, the saturation boundary at 448, and the accumulator. Writing
 it on the integer core is what makes it checkable against rational arithmetic,
 and it is what allows the claim that the three backends return the same bits
-rather than three answers that agree to within a step.
+rather than three answers that agree to within a step. Division is the case
+that makes the point sharpest: a quotient is not a whole number of
+significand steps, so it needs a remainder carried into the rounding, and the
+quotient of two 8-bit values can land exactly on a midpoint — 488 of the
+`E4M3` pairs and 400 of the `E5M2` pairs do.
 
 ## GGUF block coverage in the ecosystem
 

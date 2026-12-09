@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.23.0 — 2026-12-09
+
+The fourth operation on the 8-bit formats. `E4M3` and `E5M2` could be added,
+subtracted and multiplied; a quotient was the one answer the library could not
+give, and it is the operation that is not a handful of integer steps.
+
+- `E4M3::div` divides the significands by long division: a 24-bit head for the
+  quotient, the remainder carried as a sticky bit in the lowest position, one
+  rounding at the end. The sticky bit is what a midpoint needs — without it an
+  exact tie plus a nonzero remainder would round to even on a value that is not
+  a tie.
+- `E5M2::div` goes through the shared core that `F16` and `BF16` use, so the
+  infinity cases are the ones IEEE 754 defines: `x / 0` is infinity, `0 / 0`
+  and `inf / inf` are NaN, `x / inf` is a signed zero.
+- `E4M3` has no infinity to return, so `x / 0` there saturates at 448 with the
+  quotient's sign — the answer the format already gives to `448 * 2` — and
+  `0 / 0` is the canonical `0x7F`. A NaN operand is canonicalised rather than
+  copied, so `0xFF / 1` is `0x7F`.
+- `fp8-sweep <format> div` prints all 65536 quotients per format as the same
+  256×256 hex table, and `tools/fp8_sweep.py` gained a `div` reference: it
+  decodes both operands to `Fraction`, divides exactly, and rounds once. Both
+  tables agree with it with 0 mismatches.
+- The quotients are the case where a scalar test cannot carry the weight: 488
+  `E4M3` pairs and 400 `E5M2` pairs divide to a value exactly halfway between
+  two patterns, which is where a second rounding shows up. The tests pin the
+  tie at `3 * 2^-9 / 2` to the even subnormal, `1 / 0` to 448 with its sign,
+  and `1 / -448` to `-0`.
+- 124 tests pass on `wasm`, `wasm-gc` and `js`; five are new.
 ## 0.22.0 — 2026-12-09
 
 The two coarsest block types. `Q2_K` and `Q3_K` were the last formats this

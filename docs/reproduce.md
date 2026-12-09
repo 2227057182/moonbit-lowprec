@@ -14,7 +14,7 @@ moon test --target js
 Expected: `moon check` finishes with no errors; on 0.1.20261023 no warnings,
 on 0.1.20261104 the only output is the deprecation notice for
 `Double::from_int` / `Int64::from_int`. Each test run prints
-`Total tests: 119, passed: 119, failed: 0`. The command-line inspector
+`Total tests: 124, passed: 124, failed: 0`. The command-line inspector
 reproduces the numbers quoted in the proposal:
 
 ```sh
@@ -144,12 +144,14 @@ prints `selftest 7/7 passed`.
 ## The fp8 sweep
 
 The 8-bit arithmetic is the first part of this library that cannot be checked
-against a precomputed table of answers: the tables would hold 393216 entries.
+against a precomputed table of answers: the tables would hold 524288 entries.
 Instead the implementation prints its results and a reference recomputes them.
 
 ```sh
 moon run cmd/main --target wasm -- fp8-sweep e4m3 mul > out/e4m3-mul.txt
 python tools/fp8_sweep.py out/e4m3-mul.txt e4m3 mul
+moon run cmd/main --target wasm -- fp8-sweep e4m3 div > out/e4m3-div.txt
+python tools/fp8_sweep.py out/e4m3-div.txt e4m3 div
 ```
 
 The input is 256 lines of 256 hex pairs: line `a`, column `b`, the pattern
@@ -159,7 +161,7 @@ once to the format — nearest, ties to even, saturating at 448 for `E4M3` and
 overflowing to infinity for `E5M2`. It is not derived from the implementation
 and shares no table with it.
 
-All six combinations — both formats, product, sum and difference — must print
+All eight combinations — both formats, product, sum, difference and quotient — must print
 `65536 pairs, 0 mismatches`:
 
 | format | operation | digest |
@@ -170,11 +172,13 @@ All six combinations — both formats, product, sum and difference — must prin
 | e5m2 | mul | 212533234 |
 | e5m2 | add | 761353029 |
 | e5m2 | sub | 272141441 |
+| e4m3 | div | 183780147 |
+| e5m2 | div | 651950086 |
 
 `python tools/fp8_sweep.py --digest e4m3 mul` prints the checksum of the
 reference table alone, and the numbers above are those values: they were
 computed without reading this implementation's output. The tests assert the
-same six checksums, so the exhaustive comparison is part of `moon test` on
+same eight checksums, so the exhaustive comparison is part of `moon test` on
 every backend, at the cost of a few seconds rather than a megabyte of
 literals.
 
@@ -294,8 +298,14 @@ literals.
 - `fp8 dot products widen to binary32` — 5 and 10 from the arithmetic, NaN
   propagation, and a shorter second vector.
 - `every e4m3 operand pair matches the rational reference` and
-  `every e5m2 operand pair matches the rational reference` — the six checksums
-  above, 393216 results in total.
+  `every e5m2 operand pair matches the rational reference` — the eight
+  checksums above, 524288 results in total.
+- `e4m3 quotients are exact where the pair allows it` and the two rounding
+  tests after it — hand-checked quotients, the midpoint at 3 × 2^-9 / 2 that
+  ties to even, saturation of 1 / 0 at 448, and the sign underflow to zero
+  keeps.
+- `every fp8 quotient matches the rational reference` — the two division
+  checksums, all 65536 quotients per format.
 - `a written q6k block keeps every weight inside half its group step` — the
   ramp quantized, wrapped in a container, parsed and dequantized; every value
   is a whole number of steps in -32..31 and no further from the input than
@@ -445,13 +455,13 @@ arithmetic written straight from the two format definitions — no float
 anywhere — so every row is exact and the MoonBit side is compared against
 values it had no part in producing.
 
-The fp8 arithmetic has no such table, because it would need 393216 rows. The
+The fp8 arithmetic has no such table, because it would need 524288 rows. The
 reference lives in `tools/fp8_sweep.py` instead and runs on demand: it decodes
 both operands to `Fraction`, does the operation exactly, rounds once, and
-compares the result with the table the implementation printed. The six
-checksums in `fp8_arith_wbtest.mbt` are the reference's own sums, not the
-implementation's, which is what lets `moon test` pin the sweep on three
-backends without carrying the answers.
+compares the result with the table the implementation printed. The eight
+checksums in `fp8_arith_wbtest.mbt` and `fp8_div_wbtest.mbt` are the reference's
+own sums, not the implementation's, which is what lets `moon test` pin the
+sweep on three backends without carrying the answers.
 
 The GGUF fixtures come from `tools/make_gguf_fixtures.py`, which is a separate
 implementation of the container format from the one under test. The block

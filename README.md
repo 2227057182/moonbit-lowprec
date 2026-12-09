@@ -144,13 +144,19 @@ A value is `raw * 2^-frac` in a `width`-bit field, stored in an `Int`.
   `from_float_overflow_nan` turns anything past 480 into NaN instead. E5M2
   overflows to infinity, and both formats flush below half the smallest
   subnormal.
-- `mul`, `add`, `sub` and `neg` on both formats. The significands are
+- `mul`, `add`, `sub`, `div` and `neg` on both formats. The significands are
   combined in 64-bit integers and the result is rounded once, the same way the
   16-bit types are computed; no float instruction is involved, so the three
   backends produce the same bits. `E4M3` decodes with its own routine because
   the shared decoder reads an all-ones exponent as infinity, while here that
   exponent carries 256 through 448; overflow saturates at 448, and `0x7F`
   stays the only NaN.
+- `div` is long division on the significands: a 24-bit head for the quotient,
+  with the remainder carried as a sticky bit in the lowest position so the
+  single rounding cannot miss a midpoint. `E5M2` goes through the same shared
+  core as `F16` and `BF16`, infinities included. `E4M3` has no infinity to
+  return, so a nonzero dividend over zero saturates at 448 — the answer the
+  format already gives to `448 * 2` — and `0 / 0` is NaN.
 - `e4m3_dot` and `e5m2_dot` take two vectors and return a binary32 sum of
   exact products, rounding the running sum at binary64 — the shape a quantized
   matrix row takes, and the same bits on every backend because no format
@@ -524,12 +530,14 @@ Exhaustive checks, not samples:
     counts, a table of 249 bytes, payload at 256 — so a change in key order or
     length encoding fails here before it reaches another tool.
 15. **FP8 arithmetic**: every one of the 65536 operand pairs of each format
-    against product, sum and difference — 393216 results — compared with an
-    exact-rational reference by `tools/fp8_sweep.py`, which reads the whole
-    table from `fp8-sweep`. The tests keep a weighted checksum of each of the
-    six tables, computed by the reference rather than by this code, so the
+    against product, sum, difference and quotient — 524288 results — compared
+    with an exact-rational reference by `tools/fp8_sweep.py`, which reads the
+    whole table from `fp8-sweep`. The tests keep a weighted checksum of each of
+    the eight tables, computed by the reference rather than by this code, so the
     exhaustive comparison runs on three backends in a second without embedding
-    the answers.
+    the answers. The division table is the one that would expose a
+    double rounding: 488 of the `E4M3` quotients and 400 of the `E5M2` ones land
+    exactly on a midpoint, where a reference that rounded twice would disagree.
 16. **Q6_K write-back**: a 256-weight ramp quantized here, wrapped in a
     container, and read by the official package: every value equals the code
     the encoder's rule predicts, and the maximum error is 0.00764573 against
@@ -562,7 +570,10 @@ independent `Double` computation, all sixteen Q4_0 codes, IEEE special values
 truncated containers that must be refused. For the 8-bit formats they pin the
 448 boundary at 480, the infinity that E4M3 cannot store, the tie at
 1.5 × 2^-9 where ties-to-even picks the even pattern, the pattern `0x79` that
-means 288 rather than NaN, and the saturation of 448 × 2 to 448.
+means 288 rather than NaN, the saturation of 448 × 2 to 448, and for division
+the tie at 3 × 2^-9 / 2 that must round to the even subnormal, the saturation
+of 1 / 0 at 448 with its sign, and the doubled sign that 1 / -448 keeps while
+underflowing to zero.
 
 The FP8 sweep found one defect the tables had not: the first version decoded
 `E4M3` with the shared routine, which reads an all-ones exponent as infinity,
@@ -654,7 +665,7 @@ hand. `fp8 e4m3 0x7e` shows the odd corner of E4M3: an exponent of all ones
 with a significand other than seven is a finite 448, not a NaN. `fp8-sweep
 e4m3 mul` prints all 65536 products as a 256×256 table of hex pairs, which is
 what `tools/fp8_sweep.py` reads when the reference is asked to confirm every
-one of them.
+one of them; `fp8-sweep e4m3 div` prints the quotients the same way.
 
 `requant` prints the integer multiplier and shift it derived, so the
 quantization arithmetic is inspectable rather than opaque. `q4_0` takes a
@@ -759,6 +770,9 @@ conversions and quantizers' surrounding layer, is original and Apache-2.0 only.
   affine map instead of an offset
 - 0.22: `quantize_q2_k` and `quantize_q3_k`, the two coarsest types, so every
   format a container carries now reads and writes
+- 0.23: `E4M3::div` and `E5M2::div`, so the 8-bit formats carry all four
+  operations — the quotient by long division with a sticky bit, saturation
+  where E4M3 has no infinity to return
 - later: a quantization search that matches llama.cpp's least-squares choice
   rather than rounding a single scale, so `Q4_K` compresses like llama.cpp's
 

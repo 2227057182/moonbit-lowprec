@@ -2,11 +2,12 @@
 `gguf` package, the implementation maintained by the organisation that
 publishes llama.cpp.
 
-The container comes from `moon run cmd/main -- emit-gguf`, which prints
-`bytes=N hex=<...>`. Passing the hex file here means the bytes are read by a
-reader this repository did not write.
+The container comes from `moon run cmd/main -- emit-gguf`, which prints a
+metadata summary and then `hex=<...>`. Passing that output here means the
+bytes are read by a reader this repository did not write, and that the
+metadata a loader needs is present rather than only the tensor table.
 
-    python3 tools/check_written.py written.hex
+    python3 tools/check_written.py written.txt
 """
 
 import sys
@@ -16,20 +17,40 @@ import numpy as np
 import gguf
 
 
+def contents(field):
+    value = field.contents()
+    if isinstance(value, bytes):
+        return value.decode("utf-8")
+    return value
+
+
 def main():
-    hexs = open(sys.argv[1], encoding="utf-8").read().strip()
-    # The inspector prints `bytes=210 hex=<...>`; take whatever follows `hex=`.
-    if "hex=" in hexs:
-        hexs = hexs.split("hex=")[-1].strip()
-    body = bytes.fromhex(hexs)
-    path = sys.argv[1].replace(".hex", ".gguf")
+    raw = open(sys.argv[1], encoding="utf-8").read().strip()
+    # The inspector prints a summary first; the bytes follow the last `hex=`.
+    if "hex=" in raw:
+        raw = raw.split("hex=")[-1].strip()
+    body = bytes.fromhex(raw)
+    path = sys.argv[1].replace(".txt", ".gguf").replace(".hex", ".gguf")
     with open(path, "wb") as f:
         f.write(body)
 
     reader = gguf.GGUFReader(path)
-    values = np.array([(i - 16) / 16.0 for i in range(32)], dtype=np.float64)
     errors = 0
-    print(f"{len(body)} bytes, magic {body[:4]!r}")
+
+    fields = reader.fields
+    arch = contents(fields["general.architecture"]) if "general.architecture" in fields else None
+    qver = contents(fields["general.quantization_version"]) if "general.quantization_version" in fields else None
+    print(f"{len(body)} bytes, magic {body[:4]!r}, {len(fields)} metadata keys")
+    print(f"  general.architecture = {arch!r}")
+    if "general.name" in fields:
+        print(f"  general.name = {contents(fields['general.name'])!r}")
+    print(f"  general.quantization_version = {qver!r}")
+    if arch != "llama":
+        errors += 1
+    if qver is None or int(qver) != 2:
+        errors += 1
+
+    values = np.array([(i - 16) / 16.0 for i in range(32)], dtype=np.float64)
     for t in reader.tensors:
         q = np.asarray(
             gguf.quants.dequantize(np.frombuffer(t.data.tobytes(), dtype=np.uint8), t.tensor_type)
@@ -42,8 +63,10 @@ def main():
             errors += 1
     if len(reader.tensors) != 2:
         errors += 1
-    print("written container: read back with errors" if errors else
-          "written container: read back by the official package, 0 errors")
+    print(
+        "written container: rejected" if errors else
+        "written container: architecture, quantization version and payload all read back by the official package, 0 errors"
+    )
     return 1 if errors else 0
 
 

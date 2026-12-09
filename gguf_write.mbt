@@ -18,6 +18,129 @@ pub(all) struct GgufTensorOut {
   payload : Array[Byte]
 }
 
+/// A metadata value. GGUF stores these as typed scalars; this covers the
+/// integer, boolean and string kinds a model header carries. Floating-point
+/// metadata is not written; when one is read it comes back as `Other` with
+/// its type id, so the walk stays correct without inventing a number.
+pub(all) enum GgufValue {
+  U8(Int)
+  I8(Int)
+  U16(Int)
+  I16(Int)
+  U32(Int)
+  I32(Int)
+  U64(Int64)
+  I64(Int64)
+  Bool(Bool)
+  Str(String)
+  /// An array, kept as element type and length. The elements are not
+  /// materialised, which is enough to walk a tokenizer table.
+  Arr(Int, Int)
+  /// A type this layer does not interpret, kept as its GGUF type id.
+  Other(Int)
+}
+
+/// One metadata pair: a key and its typed value.
+pub(all) struct GgufKv {
+  key : String
+  value : GgufValue
+}
+
+/// The three pairs a model container needs to be accepted by llama.cpp's
+/// loader: the architecture, a name, and the quantization version, which is
+/// 2 for the block formats written here. Writing these is the difference
+/// between a container this project can read and one other tooling accepts.
+pub fn standard_metadata(architecture : String, name : String) -> Array[GgufKv] {
+  [
+    { key: "general.architecture", value: Str(architecture) },
+    { key: "general.name", value: Str(name) },
+    { key: "general.quantization_version", value: U32(2) },
+  ]
+}
+
+fn gguf_type_id(v : GgufValue) -> Int {
+  match v {
+    U8(_) => 0
+    I8(_) => 1
+    U16(_) => 2
+    I16(_) => 3
+    U32(_) => 4
+    I32(_) => 5
+    Bool(_) => 7
+    Str(_) => 8
+    Arr(_, _) => 9
+    U64(_) => 10
+    I64(_) => 11
+    Other(t) => t
+  }
+}
+
+fn gguf_value_size(v : GgufValue) -> Int {
+  match v {
+    U8(_) | I8(_) | Bool(_) => 1
+    U16(_) | I16(_) => 2
+    U32(_) | I32(_) => 4
+    U64(_) | I64(_) => 8
+    Str(s) => 8 + s.length()
+    Arr(_, _) => 0
+    Other(_) => 0
+  }
+}
+
+fn put_i64(out : Array[Byte], at : Int, v : Int64) -> Unit {
+  for i = 0; i < 8; i = i + 1 {
+    out[at + i] = Int::to_byte((v >> (8 * i)).to_int() & 255)
+  }
+}
+
+fn put_ascii(out : Array[Byte], at : Int, s : String) -> Unit {
+  for i = 0; i < s.length(); i = i + 1 {
+    out[at + i] = Int::to_byte(s[i].to_int() & 255)
+  }
+}
+
+fn put_kv(out : Array[Byte], at : Int, kv : GgufKv) -> Int {
+  let mut o = at
+  put_u64(out, o, kv.key.length())
+  put_ascii(out, o + 8, kv.key)
+  o = o + 8 + kv.key.length()
+  put_u32(out, o, gguf_type_id(kv.value))
+  o = o + 4
+  match kv.value {
+    U8(v) | I8(v) => {
+      out[o] = Int::to_byte(v & 255)
+      o + 1
+    }
+    U16(v) | I16(v) => {
+      put_u16(out, o, v)
+      o + 2
+    }
+    U32(v) | I32(v) => {
+      put_u32(out, o, v)
+      o + 4
+    }
+    U64(v) | I64(v) => {
+      put_i64(out, o, v)
+      o + 8
+    }
+    Bool(b) => {
+      out[o] = if b { Int::to_byte(1) } else { Int::to_byte(0) }
+      o + 1
+    }
+    Str(s) => {
+      put_u64(out, o, s.length())
+      put_ascii(out, o + 8, s)
+      o + 8 + s.length()
+    }
+    Arr(_, _) | Other(_) => abort("this value cannot be written")
+  }
+}
+
+fn put_u16(out : Array[Byte], at : Int, v : Int) -> Unit {
+  out[at] = Int::to_byte(v & 255)
+  out[at + 1] = Int::to_byte((v >> 8) & 255)
+}
+
 fn align_up(x : Int, a : Int) -> Int {
   let rem = x % a
   if rem == 0 {
@@ -45,21 +168,43 @@ fn put_bytes(out : Array[Byte], at : Int, src : Array[Byte]) -> Unit {
   }
 }
 
-/// Builds a version-3 container with no metadata. Tensors are placed in the
-/// order given, each payload starting at the next multiple of `alignment`, and
-/// their offsets are recorded relative to the payload section, as the format
-/// specifies. Metadata is omitted deliberately: `kv_count` zero is a valid
-/// file and keeps the writer to what a numeric caller needs.
-pub fn build_gguf(tensors : Array[GgufTensorOut], alignment : Int) -> Array[Byte] {
+/// Builds a version-3 container with the given metadata. Tensors are placed in
+/// the order given, each payload starting at the next multiple of `alignment`,
+/// and their offsets are recorded relative to the payload section, as the
+/// format specifies. A `general.alignment` pair in `kvs` overrides the
+/// argument, because that is the value a reader will use.
+///
+/// Keys and values are written byte for byte from the string, so both are
+/// expected to be ASCII, which the format's own key names are.
+pub fn build_gguf_with_metadata(
+  tensors : Array[GgufTensorOut],
+  kvs : Array[GgufKv],
+  alignment : Int,
+) -> Array[Byte] {
+  let mut align = alignment
+  if align <= 0 {
+    align = 32
+  }
+  for kv in kvs {
+    if kv.key == "general.alignment" {
+      match kv.value {
+        U32(v) => if v > 0 { align = v } else { () }
+        _ => ()
+      }
+    }
+  }
   let mut header = 24
+  for kv in kvs {
+    header = header + 8 + kv.key.length() + 4 + gguf_value_size(kv.value)
+  }
   for t in tensors {
     header = header + 8 + t.name.length() + 4 + 8 * t.dims.length() + 4 + 8
   }
-  let data_start = align_up(header, alignment)
+  let data_start = align_up(header, align)
   let offsets : Array[Int] = Array::make(tensors.length(), 0)
   let mut total = data_start
   for i = 0; i < tensors.length(); i = i + 1 {
-    total = align_up(total, alignment)
+    total = align_up(total, align)
     offsets[i] = total - data_start
     total = total + tensors[i].payload.length()
   }
@@ -70,8 +215,11 @@ pub fn build_gguf(tensors : Array[GgufTensorOut], alignment : Int) -> Array[Byte
   out[3] = Int::to_byte(70)
   put_u32(out, 4, 3)
   put_u64(out, 8, tensors.length())
-  put_u64(out, 16, 0)
+  put_u64(out, 16, kvs.length())
   let mut o = 24
+  for kv in kvs {
+    o = put_kv(out, o, kv)
+  }
   for i = 0; i < tensors.length(); i = i + 1 {
     let t = tensors[i]
     put_u64(out, o, t.name.length())
@@ -94,6 +242,13 @@ pub fn build_gguf(tensors : Array[GgufTensorOut], alignment : Int) -> Array[Byte
     put_bytes(out, data_start + offsets[i], tensors[i].payload)
   }
   out
+}
+
+/// Builds a container with no metadata. `build_gguf_with_metadata` and
+/// `standard_metadata` are what a model file needs; this stays for callers
+/// that want the tensor table alone, and for the fixture round trip.
+pub fn build_gguf(tensors : Array[GgufTensorOut], alignment : Int) -> Array[Byte] {
+  build_gguf_with_metadata(tensors, [], alignment)
 }
 
 fn round_half_away(x : Double) -> Int {

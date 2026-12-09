@@ -62,6 +62,9 @@ pub struct GgufTensor {
 pub struct GgufFile {
   version : Int
   alignment : Int
+  /// Metadata pairs in file order. Keys, means-what and alignment are all
+  /// decided by these, so they are kept rather than skipped.
+  kvs : Array[GgufKv]
   tensors : Array[GgufTensor]
   /// Index of the first payload byte.
   data_start : Int
@@ -162,6 +165,42 @@ pub fn bytes_from_hex(s : String) -> Array[Byte] {
   out
 }
 
+/// Reads a metadata value, returning it and the offset just past it. A float
+/// is skipped rather than converted: this layer has no binary32 type, so the
+/// value is reported as `Other` with its type id instead of a wrong number.
+fn read_value(b : Array[Byte], o : Int, vtype : Int) -> (GgufValue, Int) {
+  if vtype == 0 {
+    (U8(byte_at(b, o)), o + 1)
+  } else if vtype == 1 {
+    let raw = byte_at(b, o)
+    (I8(if raw >= 128 { raw - 256 } else { raw }), o + 1)
+  } else if vtype == 2 {
+    (U16(read_u16(b, o)), o + 2)
+  } else if vtype == 3 {
+    let raw = read_u16(b, o)
+    (I16(if raw >= 32768 { raw - 65536 } else { raw }), o + 2)
+  } else if vtype == 4 {
+    (U32(read_u32(b, o)), o + 4)
+  } else if vtype == 5 {
+    (I32(read_u32(b, o)), o + 4)
+  } else if vtype == 7 {
+    (Bool(byte_at(b, o) != 0), o + 1)
+  } else if vtype == 8 {
+    let (s, next) = read_string(b, o)
+    (Str(s), next)
+  } else if vtype == 9 {
+    let elem = read_u32(b, o)
+    let count = read_u64(b, o + 4).to_int()
+    (Arr(elem, count), skip_value(b, o, vtype))
+  } else if vtype == 10 {
+    (U64(read_u64(b, o)), o + 8)
+  } else if vtype == 11 {
+    (I64(read_u64(b, o)), o + 8)
+  } else {
+    (Other(vtype), skip_value(b, o, vtype))
+  }
+}
+
 /// Parses a GGUF header. Returns `None` when the magic or a length check
 /// fails, never a half-built value.
 pub fn parse_gguf(bytes : Array[Byte]) -> Option[GgufFile] {
@@ -183,6 +222,7 @@ pub fn parse_gguf(bytes : Array[Byte]) -> Option[GgufFile] {
   let kv_count = read_u64(bytes, 16).to_int()
   let mut o = 24
   let mut alignment = 32
+  let kvs : Array[GgufKv] = []
   for i = 0; i < kv_count; i = i + 1 {
     if o >= n {
       return None
@@ -191,10 +231,14 @@ pub fn parse_gguf(bytes : Array[Byte]) -> Option[GgufFile] {
     o = next
     let vtype = read_u32(bytes, o)
     o = o + 4
-    if key == "general.alignment" && vtype == 4 {
-      alignment = read_u32(bytes, o)
+    if key == "general.alignment" {
+      if vtype == 4 {
+        alignment = read_u32(bytes, o)
+      }
     }
-    o = skip_value(bytes, o, vtype)
+    let (value, after) = read_value(bytes, o, vtype)
+    kvs.push({ key, value })
+    o = after
   }
   let tensors : Array[GgufTensor] = []
   for i = 0; i < tensor_count; i = i + 1 {
@@ -234,7 +278,35 @@ pub fn parse_gguf(bytes : Array[Byte]) -> Option[GgufFile] {
       return None
     }
   }
-  Some({ version, alignment, tensors, data_start })
+  Some({ version, alignment, kvs, tensors, data_start })
+}
+
+/// Looks up a string metadata value by key, which is how a caller asks a
+/// container for `general.architecture` without walking the list.
+pub fn GgufFile::string(self : GgufFile, key : String) -> Option[String] {
+  for kv in self.kvs {
+    if kv.key == key {
+      match kv.value {
+        Str(s) => return Some(s)
+        _ => ()
+      }
+    }
+  }
+  None
+}
+
+/// Looks up a 32-bit unsigned metadata value by key. This is the type of
+/// `general.quantization_version` and `general.file_type`.
+pub fn GgufFile::u32(self : GgufFile, key : String) -> Option[Int] {
+  for kv in self.kvs {
+    if kv.key == key {
+      match kv.value {
+        U32(v) => return Some(v)
+        _ => ()
+      }
+    }
+  }
+  None
 }
 
 /// Number of scalar elements in the tensor.

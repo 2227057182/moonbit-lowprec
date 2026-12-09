@@ -10,7 +10,7 @@ fn usage() -> Unit {
   println("  arith <f16|bf16> <a_bits> <b_bits>   the four operations on a pair")
   println("  fp8 <e4m3|e5m2> <bits>  decode an 8-bit float pattern")
   println("  convert <from> <to> <bits>  convert between f16, bf16, e4m3 and e5m2")
-  println("  emit-gguf                write a two-tensor container and print its hex")
+  println("  emit-gguf                write a container with metadata and print its hex")
   println("  gguf <hex>              parse a GGUF container and report per tensor")
   println("  report                  compare four rounding modes on a sine signal")
   println("  verify                  check the published reference vectors")
@@ -478,8 +478,16 @@ fn show_emit_gguf() -> Unit {
     { name: "block_q8_0", dims: [32], kind: 8, payload: @lib.quantize_q8_0(values) },
     { name: "block_q4_0", dims: [32], kind: 2, payload: @lib.quantize_q4_0(values) },
   ]
-  let bytes = @lib.build_gguf(tensors, 32)
-  println("bytes=" + bytes.length().to_string() + " hex=" + bytes_hex(bytes))
+  // The three pairs llama.cpp's loader reads before the tensor table.
+  let kvs = @lib.standard_metadata("llama", "lowprec-emit")
+  let bytes = @lib.build_gguf_with_metadata(tensors, kvs, 32)
+  println(
+    "gguf v3 kv=3 tensors=2 bytes=" + bytes.length().to_string() + " alignment=32",
+  )
+  println("  general.architecture=llama")
+  println("  general.name=lowprec-emit")
+  println("  general.quantization_version=2")
+  println("hex=" + bytes_hex(bytes))
 }
 
 fn main {

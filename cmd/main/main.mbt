@@ -12,6 +12,7 @@ fn usage() -> Unit {
   println("  convert <from> <to> <bits>  convert between f16, bf16, e4m3 and e5m2")
   println("  fp8-sweep <e4m3|e5m2> <mul|add|sub>  every one of the 65536 operand pairs")
   println("  emit-gguf                write a container with metadata and print its hex")
+  println("  emit-gguf-q6k            the same with a Q6_K tensor, 210 bytes of codes")
   println("  gguf <hex>              parse a GGUF container and report per tensor")
   println("  report                  compare four rounding modes on a sine signal")
   println("  verify                  check the published reference vectors")
@@ -522,6 +523,30 @@ fn bytes_hex(b : Array[Byte]) -> String {
   out
 }
 
+/// Writes a `Q6_K` tensor into a complete container. The input is a linear
+/// ramp from -0.5 to 0.49609375 in steps of 1/256, written as exact binary
+/// fractions so a reference in another language builds the identical input.
+fn show_emit_gguf_q6k() -> Unit {
+  let values = Array::make(256, 0.0)
+  for i = 0; i < 256; i = i + 1 {
+    values[i] = Double::from_int(i - 128) / 256.0
+  }
+  let payload = @lib.quantize_q6_k(values)
+  let tensors : Array[@lib.GgufTensorOut] = [
+    { name: "block_q6_k", dims: [256], kind: 14, payload },
+  ]
+  let kvs = @lib.standard_metadata("llama", "lowprec-q6k")
+  let bytes = @lib.build_gguf_with_metadata(tensors, kvs, 32)
+  println("gguf v3 kv=3 tensors=1 bytes=" + bytes.length().to_string() + " block=210")
+  let mut scales = ""
+  for g = 0; g < 16; g = g + 1 {
+    let v = payload[192 + g].to_int()
+    scales = scales + (if v < 128 { v } else { v - 256 }).to_string() + " "
+  }
+  println("  d=" + hex4(payload[208].to_int() | (payload[209].to_int() << 8)) + " scales=" + scales)
+  println("hex=" + bytes_hex(bytes))
+}
+
 fn show_emit_gguf() -> Unit {
   let values = Array::make(32, 0.0)
   for i = 0; i < 32; i = i + 1 {
@@ -615,6 +640,8 @@ fn main {
     show_convert(args[2], args[3], parse_bits(args[4]))
   } else if cmd == "emit-gguf" {
     show_emit_gguf()
+  } else if cmd == "emit-gguf-q6k" {
+    show_emit_gguf_q6k()
   } else if cmd == "gguf" && args.length() >= 3 {
     show_gguf(args[2])
   } else if cmd == "fp8-sweep" && args.length() >= 4 {

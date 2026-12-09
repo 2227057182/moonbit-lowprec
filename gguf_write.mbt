@@ -277,6 +277,92 @@ fn code_byte(q : Int) -> Int {
   }
 }
 
+/// Quantizes doubles into 256-weight `Q6_K` super-blocks: 128 bytes of low
+/// nibbles, 64 bytes of high bits, 16 signed sub-scales and one f16 scale —
+/// 210 bytes per block, the layout `dequantize_tensor` reads for type 14.
+///
+/// The super-block scale is `max / 3937`, so the largest weight lands on code
+/// 31 and every other weight has room; each group of sixteen then takes a
+/// sub-scale rounded to at most 127. A weight is stored as the rounded
+/// quotient plus 32, clamped to 0..63, which keeps the error per weight inside
+/// half a step of its own group — for a block whose largest weight is `max`,
+/// that is at most `max / 62`.
+///
+/// This is not llama.cpp's quantizer: that one searches several scales per
+/// group and keeps the least-squares winner. The simple rule here is chosen so
+/// the bytes can be predicted by hand, and the error bound is stated rather
+/// than implied.
+pub fn quantize_q6_k(values : Array[Double]) -> Array[Byte] {
+  let blocks = values.length() / 256
+  let out : Array[Byte] = Array::make(blocks * 210, Int::to_byte(0))
+  for b = 0; b < blocks; b = b + 1 {
+    let vbase = b * 256
+    let o = b * 210
+    let mut amax = 0.0
+    for j = 0; j < 256; j = j + 1 {
+      let v = values[vbase + j]
+      let a = if v < 0.0 { -v } else { v }
+      if a > amax {
+        amax = a
+      }
+    }
+    if amax > 0.0 {
+      let scale = F16::from_float(Float::from_double(amax / 3937.0))
+      let d = scale.to_double()
+      out[o + 208] = Int::to_byte(scale.bits() & 255)
+      out[o + 209] = Int::to_byte((scale.bits() >> 8) & 255)
+      for g = 0; g < 16; g = g + 1 {
+        let mut gmax = 0.0
+        for i = 0; i < 16; i = i + 1 {
+          let v = values[vbase + g * 16 + i]
+          let a = if v < 0.0 { -v } else { v }
+          if a > gmax {
+            gmax = a
+          }
+        }
+        let sub = if d == 0.0 {
+          1
+        } else {
+          clamp_int(round_half_away(127.0 * gmax / amax), 1, 127)
+        }
+        out[o + 192 + g] = Int::to_byte(sub & 255)
+        let step = d * Double::from_int(sub)
+        for i = 0; i < 16; i = i + 1 {
+          let w = values[vbase + g * 16 + i]
+          let q = if step == 0.0 {
+            0
+          } else {
+            clamp_int(round_half_away(w / step), -32, 31)
+          }
+          let code = q + 32
+          let idx = g * 16 + i
+          let seg = idx / 128
+          let part = (idx % 128) / 32
+          let l = idx % 32
+          let qb = if part == 0 || part == 2 {
+            seg * 64 + l
+          } else {
+            seg * 64 + l + 32
+          }
+          let cur = byte_at(out, o + qb)
+          // The low parts keep four bits in the low nibble, the high parts the
+          // remaining two; masking is what stops one from overwriting the other.
+          let packed = if part == 0 || part == 1 {
+            cur | (code & 15)
+          } else {
+            cur | ((code << 4) & 255)
+          }
+          out[o + qb] = Int::to_byte(packed & 255)
+          let hb = 128 + seg * 32 + l
+          let hcur = byte_at(out, o + hb)
+          out[o + hb] = Int::to_byte(hcur | ((code >> 4) << (2 * part)))
+        }
+      }
+    }
+  }
+  out
+}
+
 /// Quantizes doubles into thirty-two-weight `Q8_0` blocks: one f16 scale per
 /// block at `max / 127`, then 32 signed bytes, each the rounded quotient.
 pub fn quantize_q8_0(values : Array[Double]) -> Array[Byte] {

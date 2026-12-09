@@ -13,6 +13,8 @@ fn usage() -> Unit {
   println("  fp8-sweep <e4m3|e5m2> <mul|add|sub>  every one of the 65536 operand pairs")
   println("  emit-gguf                write a container with metadata and print its hex")
   println("  emit-gguf-q6k            the same with a Q6_K tensor, 210 bytes of codes")
+  println("  emit-gguf-q4k            the same with a Q4_K tensor, 144 bytes")
+  println("  emit-gguf-q5k            the same with a Q5_K tensor, 176 bytes")
   println("  gguf <hex>              parse a GGUF container and report per tensor")
   println("  report                  compare four rounding modes on a sine signal")
   println("  verify                  check the published reference vectors")
@@ -547,6 +549,55 @@ fn show_emit_gguf_q6k() -> Unit {
   println("hex=" + bytes_hex(bytes))
 }
 
+/// Writes a `Q4_K` or `Q5_K` tensor into a complete container, from the same
+/// exact ramp the `Q6_K` case uses. The eight sub-scales and eight mins are
+/// printed as the reader unpacks them, so the twelve packed bytes can be
+/// checked against a hand-written table rather than trusted.
+fn show_emit_gguf_k(kind : String) -> Unit {
+  let five = kind == "q5k"
+  let values = Array::make(256, 0.0)
+  for i = 0; i < 256; i = i + 1 {
+    values[i] = Double::from_int(i - 128) / 256.0
+  }
+  let payload = if five {
+    @lib.quantize_q5_k(values)
+  } else {
+    @lib.quantize_q4_k(values)
+  }
+  let gkind = if five { 13 } else { 12 }
+  let tensors : Array[@lib.GgufTensorOut] = [
+    {
+      name: if five { "block_q5_k" } else { "block_q4_k" },
+      dims: [256],
+      kind: gkind,
+      payload,
+    },
+  ]
+  let kvs = @lib.standard_metadata("llama", if five { "lowprec-q5k" } else { "lowprec-q4k" })
+  let bytes = @lib.build_gguf_with_metadata(tensors, kvs, 32)
+  println(
+    "gguf v3 kv=3 tensors=1 bytes=" + bytes.length().to_string() + " block=" + payload.length().to_string(),
+  )
+  println(
+    "  d=" + hex4(payload[0].to_int() | (payload[1].to_int() << 8)) + " dmin=" + hex4(payload[2].to_int() | (payload[3].to_int() << 8)),
+  )
+  let mut line = ""
+  for j = 0; j < 8; j = j + 1 {
+    let (sc, mn) = if j < 4 {
+      (payload[4 + j].to_int() & 63, payload[8 + j].to_int() & 63)
+    } else {
+      let k = j - 4
+      (
+        (payload[12 + k].to_int() & 15) | ((payload[4 + k].to_int() >> 6) << 4),
+        (payload[12 + k].to_int() >> 4) | ((payload[8 + k].to_int() >> 6) << 4),
+      )
+    }
+    line = line + sc.to_string() + "/" + mn.to_string() + " "
+  }
+  println("  scales/mins=" + line)
+  println("hex=" + bytes_hex(bytes))
+}
+
 fn show_emit_gguf() -> Unit {
   let values = Array::make(32, 0.0)
   for i = 0; i < 32; i = i + 1 {
@@ -642,6 +693,10 @@ fn main {
     show_emit_gguf()
   } else if cmd == "emit-gguf-q6k" {
     show_emit_gguf_q6k()
+  } else if cmd == "emit-gguf-q4k" {
+    show_emit_gguf_k("q4k")
+  } else if cmd == "emit-gguf-q5k" {
+    show_emit_gguf_k("q5k")
   } else if cmd == "gguf" && args.length() >= 3 {
     show_gguf(args[2])
   } else if cmd == "fp8-sweep" && args.length() >= 4 {

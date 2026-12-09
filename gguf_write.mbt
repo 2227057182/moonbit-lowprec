@@ -1,11 +1,12 @@
-/// Writing GGUF containers, and the two quantizers that make a payload worth
-/// writing: `Q8_0` and `Q4_0`. Together with the reader they close the loop —
-/// bytes a caller builds here parse back with the same tensor table, and a
-/// file written here is readable by llama.cpp's own tools.
+/// Writing GGUF containers, and the quantizers that make a payload worth
+/// writing: `Q8_0`, `Q4_0`, `Q6_K`, `Q4_K` and `Q5_K`. Together with the reader
+/// they close the loop — bytes a caller builds here parse back with the same
+/// tensor table, and a file written here is readable by llama.cpp's tools.
 ///
-/// The two quantizers follow the block layouts and the round-half-away-from-zero
+/// The quantizers follow the block layouts and the round-half-away-from-zero
 /// rule of llama.cpp's `ggml-quants.c`, which is MIT licensed; the notice is in
-/// `THIRD_PARTY/llama.cpp/`.
+/// `THIRD_PARTY/llama.cpp/`. The K-quant quantizers use their own scale rule
+/// rather than llama.cpp's least-squares search, which is documented on each.
 
 /// One tensor to write: its name, shape, ggml type and payload bytes. The
 /// payload must already match the type, since the writer does not quantize
@@ -361,6 +362,156 @@ pub fn quantize_q6_k(values : Array[Double]) -> Array[Byte] {
     }
   }
   out
+}
+
+/// Quantizes doubles into 256-weight `Q4_K` or `Q5_K` super-blocks. Both share
+/// the layout the reader calls type 12 and 13: one f16 scale `d`, one f16
+/// `dmin`, twelve packed bytes holding eight 6-bit sub-scales and eight 6-bit
+/// mins, then the codes. A weight comes back as `d * sc * q - dmin * m`, so
+/// each group of thirty-two is described by a range rather than an offset.
+///
+/// The rule, stated so it can be re-derived: `lower` is the furthest any group
+/// reaches below zero and `need` the largest distance any group has to cover
+/// above its own zero point (`gmax + base`, where `base` is the group's min
+/// offset). The two shared scales are `need / (qmax * 63)` and `lower / 63`, so
+/// the widest group gets sub-scale 63 and lands on its full code range; every
+/// other group takes the proportional sub-scale. A group of zero range keeps 63
+/// because that is the finest step, which is what makes a constant block come
+/// back as itself instead of as zeros. The error per weight is then at most half
+/// a step, and a step is at most `need / qmax`, both of which the block states.
+///
+/// The twelve scale bytes are the inverse of the reader's `k4_scale_min`:
+/// sub-scales 0..3 in the low six bits of bytes 0..3, mins 0..3 in the low six
+/// bits of bytes 4..7, and for 4..7 the low nibbles of bytes 8..11 with their
+/// top two bits folded back into bytes 0..3 and 4..7.
+fn quantize_k_minmax(
+  values : Array[Double],
+  block_bytes : Int,
+  qmax : Int,
+  five_bit : Bool,
+) -> Array[Byte] {
+  let blocks = values.length() / 256
+  let out : Array[Byte] = Array::make(blocks * block_bytes, Int::to_byte(0))
+  for b = 0; b < blocks; b = b + 1 {
+    let vbase = b * 256
+    let o = b * block_bytes
+    let gmax : Array[Double] = Array::make(8, 0.0)
+    let gmin : Array[Double] = Array::make(8, 0.0)
+    let mut lower = 0.0
+    let mut amax = 0.0
+    for g = 0; g < 8; g = g + 1 {
+      let mut hi = values[vbase + g * 32]
+      let mut lo = values[vbase + g * 32]
+      for i = 0; i < 32; i = i + 1 {
+        let v = values[vbase + g * 32 + i]
+        if v > hi {
+          hi = v
+        }
+        if v < lo {
+          lo = v
+        }
+        let a = if v < 0.0 { -v } else { v }
+        if a > amax {
+          amax = a
+        }
+      }
+      gmax[g] = hi
+      gmin[g] = lo
+      if -lo > lower {
+        lower = -lo
+      }
+    }
+    // The min offset brings each group's floor up to its own zero, and the code
+    // range then has to reach from that floor to the group's top. A group with
+    // no range at all has no floor either, so its magnitude sets the step.
+    let reach = if amax > 0.0 { amax } else { 0.0 }
+    if reach > 0.0 {
+      let mscale = F16::from_float(Float::from_double(lower / 63.0))
+      let dmin = mscale.to_double()
+      let mns : Array[Int] = Array::make(8, 0)
+      let need : Array[Double] = Array::make(8, 0.0)
+      let mut max_need = amax
+      for g = 0; g < 8; g = g + 1 {
+        let mn = if lower > 0.0 {
+          clamp_int(round_half_away(63.0 * (-gmin[g]) / lower), 0, 63)
+        } else {
+          0
+        }
+        mns[g] = mn
+        let base = dmin * Double::from_int(mn)
+        let top = if gmax[g] + base > 0.0 { gmax[g] + base } else { 0.0 }
+        need[g] = top
+        if top > max_need {
+          max_need = top
+        }
+      }
+      let dscale = F16::from_float(Float::from_double(max_need / Double::from_int(qmax * 63)))
+      let d = dscale.to_double()
+      out[o] = Int::to_byte(dscale.bits() & 255)
+      out[o + 1] = Int::to_byte((dscale.bits() >> 8) & 255)
+      out[o + 2] = Int::to_byte(mscale.bits() & 255)
+      out[o + 3] = Int::to_byte((mscale.bits() >> 8) & 255)
+      let scs : Array[Int] = Array::make(8, 0)
+      for g = 0; g < 8; g = g + 1 {
+        let sc = if need[g] <= 0.0 {
+          63
+        } else {
+          clamp_int(round_half_away(63.0 * need[g] / max_need), 1, 63)
+        }
+        scs[g] = sc
+      }
+      for j = 0; j < 4; j = j + 1 {
+        out[o + 4 + j] = Int::to_byte(scs[j] & 63)
+        out[o + 8 + j] = Int::to_byte(mns[j] & 63)
+      }
+      for j = 4; j < 8; j = j + 1 {
+        let k = j - 4
+        out[o + 12 + k] = Int::to_byte((scs[j] & 15) | ((mns[j] & 15) << 4))
+        out[o + 4 + k] = Int::to_byte(byte_at(out, o + 4 + k) | (((scs[j] >> 4) & 3) << 6))
+        out[o + 8 + k] = Int::to_byte(byte_at(out, o + 8 + k) | (((mns[j] >> 4) & 3) << 6))
+      }
+      let qlbase = if five_bit { o + 48 } else { o + 16 }
+      for s = 0; s < 8; s = s + 1 {
+        let chunk = s / 2
+        let low = s % 2 == 0
+        let step = d * Double::from_int(scs[s])
+        let offset = dmin * Double::from_int(mns[s])
+        for l = 0; l < 32; l = l + 1 {
+          let w = values[vbase + s * 32 + l]
+          let q = if step == 0.0 {
+            0
+          } else {
+            clamp_int(round_half_away((w + offset) / step), 0, qmax)
+          }
+          let at = qlbase + chunk * 32 + l
+          let nib = q & 15
+          // Same mask discipline as the Q6_K writer: OR only the bits this
+          // half owns, so the other weight in the byte survives.
+          let cur = byte_at(out, at)
+          out[at] = Int::to_byte(if low { cur | nib } else { cur | (nib << 4) })
+          if five_bit && q >= 16 {
+            let hb = o + 16 + l
+            out[hb] = Int::to_byte(byte_at(out, hb) | (1 << s))
+          }
+        }
+      }
+    }
+  }
+  out
+}
+
+/// Quantizes doubles into 256-weight `Q4_K` super-blocks, 144 bytes each: one
+/// f16 scale, one f16 min scale, twelve packed scale/min bytes and 128 bytes of
+/// nibbles, low weight first in each byte. Codes are 0..15.
+pub fn quantize_q4_k(values : Array[Double]) -> Array[Byte] {
+  quantize_k_minmax(values, 144, 15, false)
+}
+
+/// Quantizes doubles into 256-weight `Q5_K` super-blocks, 176 bytes each: the
+/// same two scales as `Q4_K`, 32 bytes holding the fifth bit of every weight,
+/// then the same 128 nibble bytes with codes 0..31.
+pub fn quantize_q5_k(values : Array[Double]) -> Array[Byte] {
+  quantize_k_minmax(values, 176, 31, true)
 }
 
 /// Quantizes doubles into thirty-two-weight `Q8_0` blocks: one f16 scale per

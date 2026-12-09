@@ -10,6 +10,7 @@ fn usage() -> Unit {
   println("  arith <f16|bf16> <a_bits> <b_bits>   the four operations on a pair")
   println("  fp8 <e4m3|e5m2> <bits>  decode an 8-bit float pattern")
   println("  convert <from> <to> <bits>  convert between f16, bf16, e4m3 and e5m2")
+  println("  fp8-sweep <e4m3|e5m2> <mul|add|sub>  every one of the 65536 operand pairs")
   println("  emit-gguf                write a container with metadata and print its hex")
   println("  gguf <hex>              parse a GGUF container and report per tensor")
   println("  report                  compare four rounding modes on a sine signal")
@@ -356,10 +357,62 @@ fn hex4(bits : Int) -> String {
   out
 }
 
+fn hex2(bits : Int) -> String {
+  "0x" + hex_digit((bits >> 4) & 15) + hex_digit(bits & 15)
+}
+
+/// The same three operations on a pair of 8-bit patterns. There is no
+/// quotient: division is not implemented for the 8-bit formats.
+fn show_fp8_arith(kind : String, a : Int, b : Int) -> Unit {
+  let is_e4 = kind == "e4m3"
+  let fa = if is_e4 {
+    @lib.E4M3::from_bits(a).to_float()
+  } else {
+    @lib.E5M2::from_bits(a).to_float()
+  }
+  let fb = if is_e4 {
+    @lib.E4M3::from_bits(b).to_float()
+  } else {
+    @lib.E5M2::from_bits(b).to_float()
+  }
+  let (sum, difference, product) = if is_e4 {
+    let x = @lib.E4M3::from_bits(a)
+    let y = @lib.E4M3::from_bits(b)
+    (x.add(y).bits(), x.sub(y).bits(), x.mul(y).bits())
+  } else {
+    let x = @lib.E5M2::from_bits(a)
+    let y = @lib.E5M2::from_bits(b)
+    (x.add(y).bits(), x.sub(y).bits(), x.mul(y).bits())
+  }
+  let vs = if is_e4 {
+    @lib.E4M3::from_bits(sum).to_float()
+  } else {
+    @lib.E5M2::from_bits(sum).to_float()
+  }
+  let vd = if is_e4 {
+    @lib.E4M3::from_bits(difference).to_float()
+  } else {
+    @lib.E5M2::from_bits(difference).to_float()
+  }
+  let vm = if is_e4 {
+    @lib.E4M3::from_bits(product).to_float()
+  } else {
+    @lib.E5M2::from_bits(product).to_float()
+  }
+  println(kind + " " + hex2(a) + " and " + hex2(b) + "  (" + fa.to_string() + ", " + fb.to_string() + ")")
+  println("  sum        " + hex2(sum) + "  " + vs.to_string())
+  println("  difference " + hex2(difference) + "  " + vd.to_string())
+  println("  product    " + hex2(product) + "  " + vm.to_string())
+}
+
 /// Shows the four operations on one operand pair. The point is that the
 /// printed bits can be checked against a known result by hand: `arith f16
 /// 0x3C00 0x4200` is 1 and 3.
 fn show_arith(kind : String, a : Int, b : Int) -> Unit {
+  if kind == "e4m3" || kind == "e5m2" {
+    show_fp8_arith(kind, a, b)
+    return
+  }
   let is_bf = kind == "bf16"
   let fa = if is_bf {
     @lib.BF16::from_bits(a).to_float()
@@ -490,6 +543,40 @@ fn show_emit_gguf() -> Unit {
   println("hex=" + bytes_hex(bytes))
 }
 
+/// Prints every result of one FP8 operation as 256 lines of 256 hex digits:
+/// line `a`, column `b`, the pattern returned for operands `a` and `b`. The
+/// table is dense on purpose, so an external reference can compare all 65536
+/// pairs without reading a bit pattern back out of the text.
+fn show_fp8_sweep(kind : String, op : String) -> Unit {
+  let is_e4 = kind == "e4m3"
+  for a = 0; a < 256; a = a + 1 {
+    let mut line = ""
+    for b = 0; b < 256; b = b + 1 {
+      let r = if is_e4 {
+        let x = @lib.E4M3::from_bits(a)
+        let y = @lib.E4M3::from_bits(b)
+        match op {
+          "mul" => x.mul(y).bits()
+          "add" => x.add(y).bits()
+          "sub" => x.sub(y).bits()
+          _ => 0
+        }
+      } else {
+        let x = @lib.E5M2::from_bits(a)
+        let y = @lib.E5M2::from_bits(b)
+        match op {
+          "mul" => x.mul(y).bits()
+          "add" => x.add(y).bits()
+          "sub" => x.sub(y).bits()
+          _ => 0
+        }
+      }
+      line = line + hex_digit((r >> 4) & 15) + hex_digit(r & 15)
+    }
+    println(line)
+  }
+}
+
 fn main {
   let args = @env.args()
   if args.length() < 2 {
@@ -530,6 +617,8 @@ fn main {
     show_emit_gguf()
   } else if cmd == "gguf" && args.length() >= 3 {
     show_gguf(args[2])
+  } else if cmd == "fp8-sweep" && args.length() >= 4 {
+    show_fp8_sweep(args[2], args[3])
   } else if cmd == "report" {
     demo_report()
   } else if cmd == "verify" {

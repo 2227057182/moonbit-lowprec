@@ -137,8 +137,28 @@ before it touches a block, so a container with a correct tensor table and no
 pairs parses here and is still refused there. Both are written now.
 
 What is still not written, stated rather than implied: float metadata (read
-as `Other` with its type id), and the three legacy blocks (`Q4_1`, `Q5_1`,
-`Q8_1`).
+as `Other` with its type id), and `Q8_1`. The latter is left out on purpose
+rather than pending: its block holds `d` and a sum of products for the
+dot-product kernels, and a loader never dequantizes it, so a container does not
+contain one to write.
+
+`Q4_1` and `Q5_1` went in for the opposite reason. They are the only formats
+whose block stores the affine map outright — two f16 values, `d` and `m`, and a
+weight comes back as `d * q + m` with q unsigned — so there is no scale rule to
+choose: `d = (max - min) / qmax` and `m = min` put the block minimum on code 0
+and the error at `(max - min) / (2 * qmax)`. The one thing to get wrong is the
+block size, and it was got wrong: 18 and 22 bytes were used at first, copied
+from the block types without a min, and the test found it by writing past the
+end of the payload. Twenty and twenty-four, the second pair of bytes being a
+value rather than a bit pattern to subtract.
+
+Because the rule is fixed, the two also make a good demonstration of when a
+quantizer is lossless. Over a ramp that steps by 1/16, `Q5_1` has 31 codes per
+block and `d` lands on exactly 1/16, so the official package returns the input
+with zero error — not a property of the format but of the input meeting enough
+codes. `Q4_1` on the same data spends 0.0625 against a 0.0645752 bound. The
+checker prints both and, more usefully, checks that each value is the code the
+rule predicts, rebuilt from `d` and `m` read out of the payload block by block.
 
 The two payloads that are not blocks at all — type 1 `F16` and type 30 `BF16` —
 went in last, and they are the ones this project is best placed to write. Every
@@ -146,8 +166,10 @@ other format delegates its definition to another implementation; these two are
 IEEE 754 binary16 and the truncated binary32 the bf16 papers describe, which is
 what this module already implements and tests over the full pattern space. So the
 claim changes shape: not "within a bound another tool accepts", but "the bits
-another tool reads are the bits the rounding rule specifies". Every K-quant type the reader accepts now has a quantizer: `Q2_K` and
-`Q3_K` are the remaining two, and they are read-only.
+another tool reads are the bits the rounding rule specifies".
+
+`Q2_K` and `Q3_K` are the two K-quant types still read-only here; every other
+format a container carries now reads and writes.
 
 `Q4_K` and `Q5_K` are worth one note because their blocks carry a min as well
 as a scale. A weight comes back as `d * sc * q - dmin * m`, which makes each

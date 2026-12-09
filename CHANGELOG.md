@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.21.0 — 2026-12-09
+
+The two legacy block types. `Q4_1` and `Q5_1` store an affine map outright — two
+f16 values, `d` and `m`, and `d * q + m` with q unsigned — so they were the last
+formats a GGUF file carries that this project could read but not write.
+
+- `quantize_q4_1(values)` and `quantize_q5_1(values)`, 20 and 24 bytes per 32
+  weights. The rule is the affine one the fields exist for: `d = (max - min) /
+  qmax`, `m = min`, so the block minimum sits on code 0 and the error is at most
+  half a step.
+- Reading them back was the same rule inverted, and the block sizes are the
+  part that is easy to get wrong: `Q4_1` is 20 bytes, not the 18 of `Q4_0`,
+  because the second f16 is a value rather than a bit pattern to subtract. The
+  first version used 18 and 22, which the test found by writing past the end of
+  the payload array.
+- `emit-gguf-legacy` writes both tensors into one 368-byte container;
+  `tools/check_legacy.py` rebuilds `d` and `m` per block from the payload and
+  asserts the bound and the predicted code per weight. `Q4_1` comes back within
+  0.0625 of a 0.0645752 bound; `Q5_1` at 0, because a ramp that steps by 1/16 is
+  exactly representable in 31 codes.
+- `Q8_1` is not implemented on purpose: its block holds `d` and a sum of
+  products for the dot-product kernels, and a loader never dequantizes it, so a
+  container does not contain one.
+- 114 tests pass on `wasm`, `wasm-gc` and `js`; four are new.
 ## 0.20.0 — 2026-12-09
 
 The two tensor types whose payload is this library's own number format. A GGUF

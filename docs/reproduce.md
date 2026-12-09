@@ -14,7 +14,7 @@ moon test --target js
 Expected: `moon check` finishes with no errors; on 0.1.20261023 no warnings,
 on 0.1.20261104 the only output is the deprecation notice for
 `Double::from_int` / `Int64::from_int`. Each test run prints
-`Total tests: 110, passed: 110, failed: 0`. The command-line inspector
+`Total tests: 114, passed: 114, failed: 0`. The command-line inspector
 reproduces the numbers quoted in the proposal:
 
 ```sh
@@ -305,6 +305,16 @@ literals.
 - `each q6k super-block carries its own scale` — 512 values in two blocks an
   order of magnitude apart, with the two f16 scales 10x apart and both blocks
   inside the bound.
+- `a written q4_1 block is an affine map with code zero at the minimum` — the
+  payload decoded back into `d` and `m`, every value a whole code on the map.
+- `a written q5_1 block is the same map with twice the codes` — the same ramp
+  within a 1/31 step, which also exercises codes at 16 and above, so the fifth
+  bits are read from the right positions.
+- `a legacy block of one value writes no scale` — a constant block leaves the
+  payload zeroed rather than inventing a step.
+- `legacy and block tensors keep their offsets in one container` — a `Q4_1`, a
+  `Q4_0` and a `Q5_1` in one file, which only works if 20 and 24 are the sizes
+  the reader assumes.
 - `the two half types share the container with the block formats` — a 512-byte
   `F16` tensor followed by a `Q8_0` block, so a wrong payload size for type 1
   would misplace the block.
@@ -342,6 +352,33 @@ container 1280 bytes
 ```
 
 The container is checked in as `container_half.gguf`.
+## The legacy blocks
+
+```sh
+moon run cmd/main --target wasm -- emit-gguf-legacy > out/legacy.txt
+python tools/check_legacy.py out/legacy.txt
+```
+
+One container, two tensors: `Q4_1` (20 bytes per 32 weights) and `Q5_1` (24,
+the extra four holding the fifth bits) over the ramp `(i - 32) / 16`. The checker
+rebuilds `d` and `m` from each block of the payload before predicting a code, so
+a block with the wrong stride fails at the first value rather than drifting.
+
+Expected output:
+
+```
+container 368 bytes
+  legacy_q4_1: type 3, 2 blocks of 20 bytes, d = 0.12915039, m = -2
+    max error 0.0625, rms 0.0366418, bound 0.0645752
+    every value is the code the documented rule predicts
+  legacy_q5_1: type 7, 2 blocks of 24 bytes, d = 0.0625, m = -2
+    max error 0, rms 0, bound 0.03125
+    every value is the code the documented rule predicts
+```
+
+`Q5_1` is exact here because the ramp steps by 1/16 and the block has 31 codes:
+`d` lands on exactly 1/16. The container is checked in as
+`container_legacy.gguf`.
 ## Where the reference values come from
 
 The float conversions are checked by their own round-trip and monotonicity

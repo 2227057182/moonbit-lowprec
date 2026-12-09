@@ -168,8 +168,15 @@ what this module already implements and tests over the full pattern space. So th
 claim changes shape: not "within a bound another tool accepts", but "the bits
 another tool reads are the bits the rounding rule specifies".
 
-`Q2_K` and `Q3_K` are the two K-quant types still read-only here; every other
-format a container carries now reads and writes.
+`Q2_K` and `Q3_K` were the last two types that read and did not write; that is
+closed in 0.22, with the caveat those two carry: at two and three bits per
+weight no writer can do better than a sixth of the block range for `Q2_K` and a
+fourteenth for `Q3_K`, and that is the format speaking, not the rule chosen.
+`Q2_K` also inherits the directional limit `Q4_K` has — its min can only
+subtract, so a group that never goes negative keeps a floor at zero and has to
+climb with three codes while a group straddling zero gets its floor moved to its
+own minimum. llama.cpp has the same asymmetry for the same reason; it hides it in
+a scale search rather than removing it.
 
 `Q4_K` and `Q5_K` are worth one note because their blocks carry a min as well
 as a scale. A weight comes back as `d * sc * q - dmin * m`, which makes each

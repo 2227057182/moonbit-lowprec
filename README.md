@@ -1,12 +1,12 @@
 # moonbit-lowprec
 
-Low-precision numeric types for MoonBit. Version 0.21.0 ships **IEEE 754
+Low-precision numeric types for MoonBit. Version 0.22.0 ships **IEEE 754
 binary16**, **bfloat16**, **fixed-point**, **affine quantization**, the two
 **8-bit floats** with **product, sum and dot product**, a **GGUF container
 reader** down to the K-quant
 super-blocks and a **writer** that emits a complete version 3 file — metadata
 included — whose output llama.cpp's own Python tooling opens, with the
-**Q8_0, Q4_0, Q6_K, Q4_K and Q5_K quantizers** that fill it, the **F16 and BF16 tensor types** — the one payload that is this library's own format — and the **legacy `Q4_1` and `Q5_1` blocks**. It includes
+**Q8_0, Q4_0, Q4_1, Q5_1, Q2_K, Q3_K, Q4_K, Q5_K and Q6_K quantizers** that fill it, the **F16 and BF16 tensor types** — the one payload that is this library's own format — the **legacy `Q4_1` and `Q5_1` blocks**, and the **`Q2_K` and `Q3_K` writers** that close the loop. It includes
 correctly rounded **addition, subtraction,
 multiplication and division** on both 16-bit float types — computed on the
 significand with no floating-point instruction — **direct conversions** between
@@ -361,6 +361,42 @@ range-sized step cannot reach the top, and the top of every positive group
 clipped to code 15 — a 0.377 error on the ramp. The unit test caught it; the
 bound on the official reader's values now fails loudly if it comes back.
 
+### The two smallest formats
+
+`Q2_K` and `Q3_K` are the last two readers without a writer here, and they are
+the coarse end of the scale: 84 and 110 bytes per 256 weights, two and three bits
+per weight. `Q2_K` states a four-bit sub-scale and a four-bit min for each group
+of sixteen, then `d` and `dmin`; `Q3_K` states sixteen six-bit sub-scales, `d`,
+and takes its sign from a high bit per weight, so its value spans -4..3 and it
+needs no min.
+
+```
+container 668 bytes
+  small_q2_k[0]: d = 0.011024475, dmin = 0.033325195
+    max error 0.0586014, rms 0.0177655, bound 0.0826836
+    every value is the code the documented rule predicts
+  small_q2_k[1]: d = 0.0055122375, dmin = 0.016662598
+    max error 0.0293007, rms 0.00888275, bound 0.0413418
+    every value is the code the documented rule predicts
+  small_q3_k[0]: d = 0.0053329468, scales 23..31
+    max error 0.0584641, rms 0.0248217, bound 0.0826607
+    every value is the code the documented rule predicts
+  small_q3_k[1]: d = 0.0026664734, scales 23..31
+    max error 0.029232, rms 0.0124109, bound 0.0413303
+```
+
+The error is larger than any other format here, and the ratio says why: eight
+levels across a range of one is a step of an eighth. The bound is the block's own
+half step rather than a promise about the format, and the two types spend it
+about equally: `Q2_K` 0.0586 of 0.0827, `Q3_K` 0.0585 of 0.0827.
+
+`Q2_K` has one structural limit worth naming, the same one `Q4_K` has: its min
+can only subtract, so a group that never goes negative keeps a floor at zero and
+has to climb with three codes, while a group straddling zero gets its floor moved
+to its own minimum. The ramp here has both, which is why the positive half sets
+the block's step. `Q3_K` avoids the asymmetry but pays for it in bytes: 110
+against 84 for one more bit.
+
 ### The legacy blocks with a min
 
 `Q4_1` and `Q5_1` are the last two formats llama.cpp defines at 32 weights per
@@ -442,7 +478,7 @@ each direction for the fp8 pair.
 
 ## Correctness evidence
 
-`moon test` runs one hundred and fourteen tests on `wasm`, `wasm-gc` and `js`, all passing.
+`moon test` runs one hundred and nineteen tests on `wasm`, `wasm-gc` and `js`, all passing.
 
 Exhaustive checks, not samples:
 
@@ -514,6 +550,10 @@ Exhaustive checks, not samples:
     within 0.0625 of 0.0645752. The checker rebuilds `d` and `m` per block from
     the payload, so the affine map is verified block by block rather than from
     the emitter's printout.
+20. **Smallest blocks**: `Q2_K` and `Q3_K` over two super-blocks each, the second
+    covering half the range of the first so the two cannot share a scale: both
+    within their half step and every one of the 512 values the code the
+    documented rule predicts.
 
 Targeted tests cover hand-checked rounding directions, division, per-channel
 parameters, integer dot products, clamp edges, SNR agreement with an
@@ -624,7 +664,8 @@ the hex so a reader elsewhere can open it, `emit-gguf-q6k`, `emit-gguf-q4k`
 and `emit-gguf-q5k` do the same for a 434-, 368- and 400-byte container holding
 one K-quant block, `emit-gguf-half` for a 1280-byte one holding an `F16` and a
 `BF16` tensor, `emit-gguf-legacy` for a 368-byte one holding a `Q4_1` and a
-`Q5_1` tensor, `verify` re-checks the published
+`Q5_1` tensor, `emit-gguf-small` for a 668-byte one holding a `Q2_K` and a
+`Q3_K` tensor, `verify` re-checks the published
 vectors, `selftest` runs seven built-in checks.
 
 ```
@@ -711,13 +752,13 @@ conversions and quantizers' surrounding layer, is original and Apache-2.0 only.
   with per-group sub-scales, its error bounded at `max / 62` and its bytes read
   back by the official package
 - 0.19: `quantize_q4_k` and `quantize_q5_k`, the formats whose blocks carry a
-  min as well as a scale, closing the write side of every K-quant type the
-  reader accepts
+  min as well as a scale
 - 0.20: the `F16` and `BF16` tensor types on both sides, so a container can hold
   this library's own numbers — compared bit for bit, not within a bound
 - 0.21: the legacy `Q4_1` and `Q5_1` blocks, the two formats that store an
-  affine map instead of an offset — every format a file carries now reads and
-  writes
+  affine map instead of an offset
+- 0.22: `quantize_q2_k` and `quantize_q3_k`, the two coarsest types, so every
+  format a container carries now reads and writes
 - later: a quantization search that matches llama.cpp's least-squares choice
   rather than rounding a single scale, so `Q4_K` compresses like llama.cpp's
 

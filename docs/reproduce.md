@@ -14,7 +14,7 @@ moon test --target js
 Expected: `moon check` finishes with no errors; on 0.1.20261023 no warnings,
 on 0.1.20261104 the only output is the deprecation notice for
 `Double::from_int` / `Int64::from_int`. Each test run prints
-`Total tests: 114, passed: 114, failed: 0`. The command-line inspector
+`Total tests: 119, passed: 119, failed: 0`. The command-line inspector
 reproduces the numbers quoted in the proposal:
 
 ```sh
@@ -315,6 +315,19 @@ literals.
 - `legacy and block tensors keep their offsets in one container` — a `Q4_1`, a
   `Q4_0` and a `Q5_1` in one file, which only works if 20 and 24 are the sizes
   the reader assumes.
+- `a written q2k block puts each group's floor on its minimum` — the payload
+  decoded back into `d`, `dmin` and the sixteen scale bytes, every weight a code
+  on its own group map, and the group holding the block minimum on code zero.
+- `a written q3k block reaches both ends of its three-bit range` — the same ramp
+  against sixteen six-bit sub-scales, asserting that codes from both halves of
+  -4..3 occur, which is what the high bits decide.
+- `a q2_k and a q3_k block of zeros is all zero bytes` — no scale, no bias, no
+  high bits invented for a block that carries nothing.
+- `a constant block keeps its value in five or eight codes` — one repeated value,
+  positive and negative, so a writer that collapses to a zero block is caught.
+- `the two smallest k-quants sit next to the old blocks in one container` — a
+  `Q2_K`, a `Q3_K` and a `Q4_0` in one file, to check the three strides and the
+  alignment between them.
 - `the two half types share the container with the block formats` — a 512-byte
   `F16` tensor followed by a `Q8_0` block, so a wrong payload size for type 1
   would misplace the block.
@@ -379,6 +392,37 @@ container 368 bytes
 `Q5_1` is exact here because the ramp steps by 1/16 and the block has 31 codes:
 `d` lands on exactly 1/16. The container is checked in as
 `container_legacy.gguf`.
+## The two coarsest blocks
+
+```sh
+moon run cmd/main --target wasm -- emit-gguf-small > out/small.txt
+python tools/check_small.py out/small.txt
+```
+
+One container, two tensors of 512 weights: `Q2_K` (168 bytes, two 84-byte
+super-blocks) and `Q3_K` (220 bytes, two of 110). The second super-block covers
+half the range of the first, so a scale shared between them cannot pass.
+
+Expected output:
+
+```
+container 668 bytes
+  small_q2_k[0]: d = 0.011024475, dmin = 0.033325195
+    max error 0.0586014, rms 0.0177655, bound 0.0826836
+    every value is the code the documented rule predicts
+  small_q2_k[1]: d = 0.0055122375, dmin = 0.016662598
+    max error 0.0293007, rms 0.00888275, bound 0.0413418
+    every value is the code the documented rule predicts
+  small_q3_k[0]: d = 0.0053329468, scales 23..31
+    max error 0.0584641, rms 0.0248217, bound 0.0826607
+    every value is the code the documented rule predicts
+  small_q3_k[1]: d = 0.0026664734, scales 23..31
+    max error 0.029232, rms 0.0124109, bound 0.0413303
+```
+
+The error here is the format, not the writer: four or eight levels across a
+range of one cannot do better than an eighth of it per step. The container is
+checked in as `container_small.gguf`.
 ## Where the reference values come from
 
 The float conversions are checked by their own round-trip and monotonicity

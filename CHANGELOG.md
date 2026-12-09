@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.22.0 — 2026-12-09
+
+The two coarsest block types. `Q2_K` and `Q3_K` were the last formats this
+project could read and not write; with them every format a container carries
+reads and writes here.
+
+- `quantize_q2_k(values)` writes 84 bytes per 256 weights: a four-bit sub-scale
+  and a four-bit min for each group of sixteen, 64 bytes of two-bit codes, then
+  f16 `d` and f16 `dmin`. The rule places each group's floor on its own minimum
+  through `dmin * m` and covers what is left with three codes, so the widest
+  group fixes `d` and the others take the proportional sub-scale.
+- `quantize_q3_k(values)` writes 110 bytes: 32 high-bit bytes, 64 code bytes,
+  twelve bytes carrying sixteen six-bit sub-scales and f16 `d`. A weight spans
+  -4..3 and the high bit says which half, so no min is needed; each group asks
+  for a step that fills both directions and the largest fixes `d`.
+- `emit-gguf-small` writes both into one 668-byte container over a ramp whose
+  second super-block covers half the range of the first, so a shared scale
+  cannot pass. `tools/check_small.py` reads it with the `gguf` package and
+  rebuilds `d`, `dmin` and every sub-scale from the payload before predicting a
+  code: `Q2_K` comes back within 0.0586 of a 0.0827 bound and `Q3_K` within
+  0.0585 of the same, with all 1024 values equal to the predicted code.
+- Two defects the tests caught: the zero block was not all zero bytes (the
+  `Q3_K` scale bias of 32 sets bits even for a zero scale, and the high bits were
+  being set for a group with no step), and the first `Q2_K` rule used the group
+  width where it needed the distance above the floor, which made a positive
+  group collapse onto its top code.
+- 119 tests pass on `wasm`, `wasm-gc` and `js`; five are new.
 ## 0.21.0 — 2026-12-09
 
 The two legacy block types. `Q4_1` and `Q5_1` store an affine map outright — two

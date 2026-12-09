@@ -137,10 +137,27 @@ before it touches a block, so a container with a correct tensor table and no
 pairs parses here and is still refused there. Both are written now.
 
 What is still not written, stated rather than implied: float metadata (read
-as `Other` with its type id), and the K-quant super-block payloads. Only
-`Q8_0` and `Q4_0` have quantizers, because those are the two blocks whose
-packing the reader already takes apart here and whose bytes the fixture round
-trip could be checked against.
+as `Other` with its type id), and the `Q4_K` / `Q5_K` payloads. `Q8_0`, `Q4_0`
+and now `Q6_K` have quantizers.
+
+The `Q6_K` writer deserves a note on scope, because it is the one place where
+this project produces a block whose bytes cannot be compared with llama.cpp's.
+llama.cpp quantizes each group by searching several scales and keeping the
+least-squares winner; the writer here rounds a single scale per group. Matching
+would mean reproducing that search in the same float arithmetic, and a writer
+that is bit-identical but unreadable would serve nobody. What is claimed is
+narrower: the block is a legal `Q6_K` block, the official package reads it,
+every weight comes back within `max / 62`, and every returned value equals the
+one the documented rule predicts. Whether the search is worth porting is a
+question about compression ratio, not about the format.
+
+The `Q6_K` layout is also where the packing rule bites: a 6-bit code is split
+across a nibble and a two-bit field, so an exchange rate between them is easy
+to get wrong in a way that still produces plausible numbers. The first version
+here did exactly that — OR-ed a 6-bit code into a nibble without masking, so
+bits 4 and 5 overwrote the other half — and the error went from 0.008 to 0.054
+without any value becoming absurd. That is the reason the checker compares
+against predicted codes instead of only against a bound.
 
 ## Conversions between the low-precision formats
 

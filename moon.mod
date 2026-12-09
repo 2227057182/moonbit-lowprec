@@ -1,6 +1,6 @@
 name = "2227057182/moonbit-lowprec"
 
-version = "0.17.0"
+version = "0.18.0"
 
 readme = "README.md"
 
@@ -12,4 +12,4 @@ keywords = ["float16", "bfloat16", "fp8", "fixed-point", "quantization"]
 
 preferred_target = "wasm"
 
-description = "Low-precision numeric types for MoonBit: binary16 and bfloat16 with correctly rounded arithmetic, direct conversions between the low-precision formats, fixed-point, affine quantization, GGUF containers that read every K-quant type llama.cpp defines and are written back out with metadata, the Q8_0 and Q4_0 quantizers, and the 8-bit float formats with their products and dot products."
+description = "Low-precision numeric types for MoonBit: binary16 and bfloat16 with correctly rounded arithmetic, direct conversions between the low-precision formats, fixed-point, affine quantization, GGUF containers that read every K-quant type llama.cpp defines and are written back out with metadata, the Q8_0, Q4_0 and Q6_K quantizers, and the 8-bit float formats with their products and dot products."

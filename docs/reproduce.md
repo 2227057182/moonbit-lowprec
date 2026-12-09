@@ -14,7 +14,7 @@ moon test --target js
 Expected: `moon check` finishes with no errors; on 0.1.20261023 no warnings,
 on 0.1.20261104 the only output is the deprecation notice for
 `Double::from_int` / `Int64::from_int`. Each test run prints
-`Total tests: 99, passed: 99, failed: 0`. The command-line inspector
+`Total tests: 102, passed: 102, failed: 0`. The command-line inspector
 reproduces the numbers quoted in the proposal:
 
 ```sh
@@ -50,6 +50,37 @@ the targets this project builds for have no file access:
 python tools/make_gguf.py            # writes tiny.gguf, prints its hex
 moon run cmd/main --target wasm -- gguf <that hex>
 ```
+
+## The Q6_K container
+
+The K-quant writer is checked the same way, by giving its bytes to the other
+implementation:
+
+```sh
+moon run cmd/main --target wasm -- emit-gguf-q6k > out/q6k.txt
+python tools/check_q6k.py out/q6k.txt
+```
+
+The emitter builds a 434-byte container holding one `Q6_K` tensor over the
+linear ramp `-0.5 + i/256`, and prints the super-block scale, the sixteen
+sub-scales and the hex. The checker opens that container with the official
+`gguf` package and asserts two things: the maximum error is at most `max / 62`
+(the bound the encoder states), and every value the package returns equals
+`step * clamp(round(x / step), -32, 31)` with `step = d * sub_scale` — the code
+the documented rule predicts. The second assertion is the packing check; a
+nibble in the wrong half of a byte, or a high bit in the wrong two-bit field,
+produces a value that is not that multiple.
+
+Expected output:
+
+```
+container 434 bytes, tensor block_q6_k, 256 values
+  d = 0.00012695789, sub-scales [127, 111, 95, 79, 64, 48, 32, 16, 15, 31, 47, 63, 78, 94, 110, 126]
+  max error 0.00764573, rms 0.00289242, bound 0.00806452
+  every value is the code the documented rule predicts
+```
+
+The same bytes are checked in as `container_q6k.gguf`.
 
 `python tools/make_gguf.py` is deterministic: it writes 324 bytes, and the
 same hex string is the one embedded in `gguf_wbtest.mbt`, so the fixture
@@ -233,6 +264,15 @@ literals.
 - `every e4m3 operand pair matches the rational reference` and
   `every e5m2 operand pair matches the rational reference` — the six checksums
   above, 393216 results in total.
+- `a written q6k block keeps every weight inside half its group step` — the
+  ramp quantized, wrapped in a container, parsed and dequantized; every value
+  is a whole number of steps in -32..31 and no further from the input than
+  half the largest step.
+- `a q6k block of zeros is two hundred and ten zero bytes` — no scale, no
+  stray code.
+- `each q6k super-block carries its own scale` — 512 values in two blocks an
+  order of magnitude apart, with the two f16 scales 10x apart and both blocks
+  inside the bound.
 
 ## Where the reference values come from
 
@@ -289,3 +329,4 @@ not `Q2_K`, `Q3_K` or `Q5_K`.
 supports fields up to 16 bits (product below 2^30), and requantization
 forms its ~2^38 product in `Int64`. Both limits are in the README and in
 the changelog.
+

@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.18.0 — 2026-12-09
+
+The first K-quant writer. The reader could take apart all five llama.cpp
+super-blocks; now one of them can be built: `quantize_q6_k` turns 256 values
+into a 210-byte `Q6_K` block.
+
+- `quantize_q6_k(values)` — 128 bytes of low nibbles, 64 bytes of high bits,
+  16 signed sub-scales and one f16 scale. The super-block scale is
+  `max / 3937`, so the largest weight sits on code 31; each group of sixteen
+  takes a sub-scale rounded to at most 127, and every weight is stored as the
+  rounded quotient plus 32, clamped to 0..63.
+- The rule is not llama.cpp's least-squares search. It rounds one scale per
+  group, which makes the bytes predictable by hand and the error a stated
+  bound: for a block whose largest weight is `max`, every weight returns within
+  `max / 62`. The documentation says which of the two it is.
+- `moon run cmd/main -- emit-gguf-q6k` writes a 434-byte container with one
+  `Q6_K` tensor over a linear ramp from -0.5 to 0.49609375, prints the block
+  scale and the sixteen sub-scales, and the hex. The bytes are checked in as
+  `container_q6k.gguf`.
+- `tools/check_q6k.py` reads that container with the official `gguf` package
+  and asserts two things: the maximum error is 0.00764573 against the 0.00806452
+  bound, and every value equals `step * clamp(round(x / step), -32, 31)` — the
+  code the encoder's rule predicts. The second assertion is what catches
+  packing: a nibble in the wrong half yields a value that is not that multiple.
+- The first version failed exactly there: it OR-ed a 6-bit code into a nibble
+  without masking, so bits 4 and 5 overwrote the neighbouring half. Maximum
+  error 0.054 against a bound of 0.008, which is what sent the search to the
+  packing rather than to the scale.
+- 102 tests pass on `wasm`, `wasm-gc` and `js`; three are new.
+
 ## 0.17.0 — 2026-12-09
 
 Arithmetic on the 8-bit floats. `E4M3` and `E5M2` could be stored, classified

@@ -1,12 +1,12 @@
 # moonbit-lowprec
 
-Low-precision numeric types for MoonBit. Version 0.17.0 ships **IEEE 754
+Low-precision numeric types for MoonBit. Version 0.18.0 ships **IEEE 754
 binary16**, **bfloat16**, **fixed-point**, **affine quantization**, the two
 **8-bit floats** with **product, sum and dot product**, a **GGUF container
 reader** down to the K-quant
 super-blocks and a **writer** that emits a complete version 3 file — metadata
 included — whose output llama.cpp's own Python tooling opens, with the
-**Q8_0 and Q4_0 quantizers** that fill it. It includes
+**Q8_0, Q4_0 and Q6_K quantizers** that fill it. It includes
 correctly rounded **addition, subtraction,
 multiplication and division** on both 16-bit float types — computed on the
 significand with no floating-point instruction — **direct conversions** between
@@ -276,6 +276,41 @@ counters. Both quantizer errors are exactly half a step, which is the best a
 round-to-nearest quantizer can promise, and they come out of the other
 implementation's arithmetic on bytes this one wrote.
 
+### Writing a K-quant block
+
+`quantize_q6_k` fills the 210-byte super-block the reader already parses:
+128 bytes of low nibbles, 64 bytes of high bits, 16 signed sub-scales and one
+binary16 scale. The super-block scale is `max / 3937`, so the largest weight
+lands on code 31 and the 6-bit field keeps its headroom; each group of sixteen
+weights then takes a sub-scale rounded to at most 127, and a weight is stored as
+the rounded quotient plus 32, clamped to 0..63.
+
+That rule is not llama.cpp's. Its quantizer searches several scales per group
+and keeps the least-squares winner; this one rounds a single scale and says so,
+which is why the error is stated as a bound instead of a comparison: for a
+block whose largest weight is `max`, every weight comes back within `max / 62`.
+
+The check runs the same way as for the other quantizers — the other
+implementation does the reading:
+
+```
+$ moon run cmd/main --target wasm -- emit-gguf-q6k
+gguf v3 kv=3 tensors=1 bytes=434 block=210
+  d=0x0829 scales=127 111 95 79 64 48 32 16 15 31 47 63 78 94 110 126
+$ python tools/check_q6k.py out/q6k.txt
+container 434 bytes, tensor block_q6_k, 256 values
+  d = 0.00012695789, sub-scales [127, 111, 95, 79, 64, 48, 32, 16, 15, 31, 47, 63, 78, 94, 110, 126]
+  max error 0.00764573, rms 0.00289242, bound 0.00806452
+  every value is the code the documented rule predicts
+```
+
+The second assertion is the one that catches packing: the official reader's
+value must equal `step * clamp(round(x / step), -32, 31)` with
+`step = d * sub_scale`. A nibble in the wrong half, or a high bit in the wrong
+two-bit field, produces a value that is not that multiple — which is how the
+first version failed, having OR-ed a 6-bit code into a nibble without masking
+it. The container is checked in as `container_q6k.gguf`.
+
 ### Conversions between the formats
 
 The formats convert directly, with integer arithmetic on the patterns rather
@@ -297,7 +332,7 @@ each direction for the fp8 pair.
 
 ## Correctness evidence
 
-`moon test` runs ninety-nine tests on `wasm`, `wasm-gc` and `js`, all passing.
+`moon test` runs one hundred and two tests on `wasm`, `wasm-gc` and `js`, all passing.
 
 Exhaustive checks, not samples:
 
@@ -349,6 +384,12 @@ Exhaustive checks, not samples:
     six tables, computed by the reference rather than by this code, so the
     exhaustive comparison runs on three backends in a second without embedding
     the answers.
+16. **Q6_K write-back**: a 256-weight ramp quantized here, wrapped in a
+    container, and read by the official package: every value equals the code
+    the encoder's rule predicts, and the maximum error is 0.00764573 against
+    the `max / 62` bound of 0.00806452. Two blocks an order of magnitude apart
+    keep separate scales — 0.00012695789 against 0.0012695789 — so a shared
+    scale cannot hide in a uniform test.
 
 Targeted tests cover hand-checked rounding directions, division, per-channel
 parameters, integer dot products, clamp edges, SNR agreement with an
@@ -455,7 +496,8 @@ one of them.
 quantization arithmetic is inspectable rather than opaque. `q4_0` takes a
 sixteen-bit scale and sixteen packed bytes, `gguf` takes a whole container
 as hex, `emit-gguf` writes a 338-byte container with its metadata and prints
-the hex so a reader elsewhere can open it, `verify` re-checks the published
+the hex so a reader elsewhere can open it, `emit-gguf-q6k` does the same for a
+434-byte container holding one `Q6_K` block, `verify` re-checks the published
 vectors, `selftest` runs seven built-in checks.
 
 ```
@@ -538,8 +580,11 @@ conversions and quantizers' surrounding layer, is original and Apache-2.0 only.
   separate `E4M3` decoder for the exponent field that carries 256 to 448, and
   `e4m3_dot` / `e5m2_dot`, every operand pair compared against a rational
   reference
-- later: a writer for the K-quant blocks when a caller needs to emit them
-  rather than because the format list has gaps
+- 0.18: `quantize_q6_k`, the first K-quant writer — a 210-byte super-block
+  with per-group sub-scales, its error bounded at `max / 62` and its bytes read
+  back by the official package
+- later: the `Q4_K` and `Q5_K` writers, and a quantization search that matches
+  llama.cpp's least-squares choice rather than rounding a single scale
 
 ## License
 

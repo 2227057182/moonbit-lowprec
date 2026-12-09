@@ -686,3 +686,217 @@ pub fn quantize_q4_1(values : Array[Double]) -> Array[Byte] {
 pub fn quantize_q5_1(values : Array[Double]) -> Array[Byte] {
   quantize_qx_1(values, 24, 31, true)
 }
+
+/// Places one two-bit code where the K-quant readers look for it: the code for
+/// weight `w` of a 256-weight block sits in byte `seg * 32 + half * 16 + l` of
+/// the 64 code bytes, at bit pair `j`. Both `Q2_K` and `Q3_K` use this layout.
+fn put_k2_code(out : Array[Byte], qs_base : Int, w : Int, code : Int) -> Unit {
+  let rem = w % 128
+  let at = qs_base + (w / 128) * 32 + ((rem % 32) / 16) * 16 + (rem % 16)
+  out[at] = Int::to_byte(byte_at(out, at) | (code << (2 * (rem / 32))))
+}
+
+/// Quantizes doubles into 256-weight `Q2_K` super-blocks, 84 bytes each: sixteen
+/// bytes holding a four-bit sub-scale and a four-bit min for each group of
+/// sixteen, 64 bytes of two-bit codes, then f16 `d` and f16 `dmin`. A weight
+/// comes back as `d * sc * q - dmin * m`, so each group of sixteen is a floor
+/// plus three steps.
+///
+/// The rule: the deepest negative reach of any group fixes `dmin` at
+/// `lower / 15`, and each group's min takes the proportional four-bit `m`,
+/// which places that group's floor on zero. `need` is what the codes then still
+/// have to reach above the floor — the group's width when it straddles zero,
+/// its largest value when it never goes negative, since a floor at zero would
+/// only be raised by a min the group does not have. The widest such reach fixes
+/// `d` at `need / 45`; every other group takes the proportional sub-scale, and a
+/// group that reaches nowhere takes sub-scale zero and stays on its floor.
+///
+/// The error per weight is at most half a step, and a step is at most
+/// `need / 3`, both stated by the block itself.
+pub fn quantize_q2_k(values : Array[Double]) -> Array[Byte] {
+  let blocks = values.length() / 256
+  let out : Array[Byte] = Array::make(blocks * 84, Int::to_byte(0))
+  for b = 0; b < blocks; b = b + 1 {
+    let vbase = b * 256
+    let o = b * 84
+    let smin : Array[Double] = Array::make(16, 0.0)
+    let smax : Array[Double] = Array::make(16, 0.0)
+    let mut lower = 0.0
+    for s = 0; s < 16; s = s + 1 {
+      let mut hi = values[vbase + s * 16]
+      let mut lo = values[vbase + s * 16]
+      for i = 0; i < 16; i = i + 1 {
+        let v = values[vbase + s * 16 + i]
+        if v > hi {
+          hi = v
+        }
+        if v < lo {
+          lo = v
+        }
+      }
+      smin[s] = lo
+      smax[s] = hi
+      if -lo > lower {
+        lower = -lo
+      }
+    }
+    let mscale = F16::from_float(Float::from_double(lower / 15.0))
+    let dmin = mscale.to_double()
+    let mns : Array[Int] = Array::make(16, 0)
+    let need : Array[Double] = Array::make(16, 0.0)
+    let mut max_need = 0.0
+    for s = 0; s < 16; s = s + 1 {
+      mns[s] = if lower > 0.0 {
+        clamp_int(round_half_away(15.0 * (-smin[s]) / lower), 0, 15)
+      } else {
+        0
+      }
+      // The min puts this group's floor at its own minimum, so what the codes
+      // still have to reach is the distance from that floor to the top — which
+      // is the group's width when the floor is below zero and its largest value
+      // when the group never goes negative.
+      let top = smax[s] + dmin * Double::from_int(mns[s])
+      let reach = if top > 0.0 { top } else { 0.0 }
+      need[s] = reach
+      if reach > max_need {
+        max_need = reach
+      }
+    }
+    let dscale = if max_need > 0.0 {
+      F16::from_float(Float::from_double(max_need / 45.0))
+    } else {
+      F16::from_float(0.0)
+    }
+    let d = dscale.to_double()
+    out[o + 80] = Int::to_byte(dscale.bits() & 255)
+    out[o + 81] = Int::to_byte((dscale.bits() >> 8) & 255)
+    out[o + 82] = Int::to_byte(mscale.bits() & 255)
+    out[o + 83] = Int::to_byte((mscale.bits() >> 8) & 255)
+    for s = 0; s < 16; s = s + 1 {
+      let sc = if need[s] > 0.0 {
+        clamp_int(round_half_away(15.0 * need[s] / max_need), 1, 15)
+      } else {
+        0
+      }
+      out[o + s] = Int::to_byte(sc | (mns[s] << 4))
+      let step = d * Double::from_int(sc)
+      let offset = dmin * Double::from_int(mns[s])
+      for i = 0; i < 16; i = i + 1 {
+        let w = values[vbase + s * 16 + i]
+        let q = if step == 0.0 {
+          0
+        } else {
+          clamp_int(round_half_away((w + offset) / step), 0, 3)
+        }
+        put_k2_code(out, o + 16, s * 16 + i, q)
+      }
+    }
+  }
+  out
+}
+/// Quantizes doubles into 256-weight `Q3_K` super-blocks, 110 bytes each: 32
+/// bytes of high bits, 64 bytes of two-bit codes, twelve bytes carrying sixteen
+/// six-bit sub-scales and f16 `d`. A weight is three bits and the high byte
+/// chooses the sign half: a set bit leaves the two-bit code as the value 0..3, a
+/// clear bit subtracts four, so the value spans -4..3 and the block needs no
+/// min.
+///
+/// The rule: each group of sixteen asks for a step that fills its codes on both
+/// sides — `max / 3` for the positive reach, `-min / 4` for the negative one —
+/// and the largest such step fixes `d` at `step / 31`. Every other group takes
+/// the proportional six-bit sub-scale, stored biased by 32 so its -32..31 range
+/// can hold it, and each weight is the rounded quotient clamped to -4..3.
+///
+/// The error per weight is at most half its group's step, and no group's step
+/// exceeds `max(max / 3, -min / 4)`.
+pub fn quantize_q3_k(values : Array[Double]) -> Array[Byte] {
+  let blocks = values.length() / 256
+  let out : Array[Byte] = Array::make(blocks * 110, Int::to_byte(0))
+  for b = 0; b < blocks; b = b + 1 {
+    let vbase = b * 256
+    let o = b * 110
+    let need : Array[Double] = Array::make(16, 0.0)
+    let mut max_need = 0.0
+    for s = 0; s < 16; s = s + 1 {
+      let mut hi = values[vbase + s * 16]
+      let mut lo = values[vbase + s * 16]
+      for i = 0; i < 16; i = i + 1 {
+        let v = values[vbase + s * 16 + i]
+        if v > hi {
+          hi = v
+        }
+        if v < lo {
+          lo = v
+        }
+      }
+      let up = if hi > 0.0 { hi / 3.0 } else { 0.0 }
+      let down = if lo < 0.0 { -lo / 4.0 } else { 0.0 }
+      let step = if up > down { up } else { down }
+      need[s] = step
+      if step > max_need {
+        max_need = step
+      }
+    }
+    let dscale = if max_need > 0.0 {
+      F16::from_float(Float::from_double(max_need / 31.0))
+    } else {
+      F16::from_float(0.0)
+    }
+    let d = dscale.to_double()
+    out[o + 108] = Int::to_byte(dscale.bits() & 255)
+    out[o + 109] = Int::to_byte((dscale.bits() >> 8) & 255)
+    let scs : Array[Int] = Array::make(16, 0)
+    for s = 0; s < 16; s = s + 1 {
+      scs[s] = if need[s] > 0.0 {
+        clamp_int(round_half_away(31.0 * need[s] / max_need), 1, 31)
+      } else {
+        0
+      }
+    }
+    // The twelve scale bytes are the inverse of the reader's `k3_scale`: the low
+    // nibble of scale i for i below eight, the high nibble of byte i - 8 above,
+    // and the top two bits of all sixteen folded into the last four bytes, one
+    // pair per byte and per group of four scales.
+    // A block with no scale keeps its scale bytes zero too, so a block of zeros
+    // is all zero bytes. A zero sub-scale in a live block is stored as the bias
+    // itself, which the reader subtracts back to zero.
+    if max_need > 0.0 {
+      for i = 0; i < 8; i = i + 1 {
+        out[o + 96 + i] =
+          Int::to_byte(((scs[i] + 32) & 15) | (((scs[i + 8] + 32) & 15) << 4))
+      }
+      for j = 0; j < 4; j = j + 1 {
+        let mut packed = 0
+        for k = 0; k < 4; k = k + 1 {
+          packed = packed | ((((scs[j + k * 4] + 32) >> 4) & 3) << (2 * k))
+        }
+        out[o + 104 + j] = Int::to_byte(packed)
+      }
+    }
+    for s = 0; s < 16; s = s + 1 {
+      let step = d * Double::from_int(scs[s])
+      for i = 0; i < 16; i = i + 1 {
+        let w = values[vbase + s * 16 + i]
+        let code = if step == 0.0 {
+          0
+        } else {
+          clamp_int(round_half_away(w / step), -4, 3)
+        }
+        let w2 = s * 16 + i
+        // A group with no step has nothing to say: every code would return zero
+        // anyway, and leaving the high bit clear keeps a zero block zero bytes.
+        if step != 0.0 {
+          if code >= 0 {
+            // A set high bit is what tells the reader not to subtract four.
+            let hb = o + ((w2 % 128) % 32) / 16 * 16 + (w2 % 16)
+            out[hb] = Int::to_byte(byte_at(out, hb) | (1 << (w2 / 32)))
+            put_k2_code(out, o + 32, w2, code)
+          } else {
+            put_k2_code(out, o + 32, w2, code + 4)
+          }
+        }
+      }
+    }
+  }
+  out
+}

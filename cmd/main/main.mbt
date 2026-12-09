@@ -17,6 +17,7 @@ fn usage() -> Unit {
   println("  emit-gguf-q5k            the same with a Q5_K tensor, 176 bytes")
   println("  emit-gguf-half           one container holding an F16 and a BF16 tensor")
   println("  emit-gguf-legacy         one container holding a Q4_1 and a Q5_1 tensor")
+  println("  emit-gguf-small          one container holding a Q2_K and a Q3_K tensor")
   println("  gguf <hex>              parse a GGUF container and report per tensor")
   println("  report                  compare four rounding modes on a sine signal")
   println("  verify                  check the published reference vectors")
@@ -645,8 +646,30 @@ fn show_emit_gguf_legacy() -> Unit {
   println("hex=" + bytes_hex(bytes))
 }
 
-fn show_emit_gguf() -> Unit {
-  let values = Array::make(32, 0.0)
+/// Writes the two smallest K-quant types, `Q2_K` and `Q3_K`, into one container:
+/// 512 weights each, two super-blocks, the second covering half the range of the
+/// first so the two blocks cannot share a scale and still pass.
+fn show_emit_gguf_small() -> Unit {
+  let values = Array::make(512, 0.0)
+  for i = 0; i < 512; i = i + 1 {
+    let factor = if i < 256 { 1.0 } else { 0.5 }
+    values[i] = (Double::from_int(i % 256 - 128) / 256.0) * factor
+  }
+  let tensors : Array[@lib.GgufTensorOut] = [
+    { name: "small_q2_k", dims: [512], kind: 10, payload: @lib.quantize_q2_k(values) },
+    { name: "small_q3_k", dims: [512], kind: 11, payload: @lib.quantize_q3_k(values) },
+  ]
+  let kvs = @lib.standard_metadata("llama", "lowprec-small")
+  let bytes = @lib.build_gguf_with_metadata(tensors, kvs, 32)
+  println(
+    "gguf v3 kv=3 tensors=2 bytes=" + bytes.length().to_string() + " payload=168+220",
+  )
+  println("  tensor 0: small_q2_k type 10 bytes=" + tensors[0].payload.length().to_string())
+  println("  tensor 1: small_q3_k type 11 bytes=" + tensors[1].payload.length().to_string())
+  println("hex=" + bytes_hex(bytes))
+}
+
+fn show_emit_gguf() -> Unit {  let values = Array::make(32, 0.0)
   for i = 0; i < 32; i = i + 1 {
     values[i] = Double::from_int(i - 16) / 16.0
   }
@@ -746,6 +769,8 @@ fn main {
     show_emit_gguf_k("q5k")
   } else if cmd == "emit-gguf-half" {
     show_emit_gguf_float16()
+  } else if cmd == "emit-gguf-small" {
+    show_emit_gguf_small()
   } else if cmd == "emit-gguf-legacy" {
     show_emit_gguf_legacy()
   } else if cmd == "gguf" && args.length() >= 3 {

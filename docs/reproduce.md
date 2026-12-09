@@ -14,7 +14,7 @@ moon test --target js
 Expected: `moon check` finishes with no errors; on 0.1.20261023 no warnings,
 on 0.1.20261104 the only output is the deprecation notice for
 `Double::from_int` / `Int64::from_int`. Each test run prints
-`Total tests: 88, passed: 88, failed: 0`. The command-line inspector
+`Total tests: 92, passed: 92, failed: 0`. The command-line inspector
 reproduces the numbers quoted in the proposal:
 
 ```sh
@@ -33,11 +33,15 @@ python tools/check_written.py written.txt
 ```
 
 The last two commands close the writing path from the other side: `emit-gguf`
-quantizes 32 values into a Q8_0 block and a Q4_0 block, builds a 210-byte
-container around them and prints its hex; `check_written.py` hands those bytes
-to the official `gguf` Python package, which must list both tensors and
-dequantize them with errors of exactly 0.00390625 and 0.0625 — half a step
-each — and exit zero.
+quantizes 32 values into a Q8_0 block and a Q4_0 block, writes the three
+metadata pairs a loader needs, builds a 338-byte container around them and
+prints its hex; `check_written.py` hands those bytes to the official `gguf`
+Python package, which must report `general.architecture = 'llama'`,
+`general.quantization_version = 2`, list both tensors, dequantize them with
+errors of exactly 0.00390625 and 0.0625 — half a step each — and exit zero.
+
+The same bytes are checked in as `container.gguf`, so the sample can be opened
+without running anything.
 
 The container command needs the file bytes on the command line, because
 the targets this project builds for have no file access:
@@ -137,6 +141,15 @@ prints `selftest 7/7 passed`.
   34 bytes, 0.004 on the dequantized result.
 - `q4_0 quantization keeps every weight within half a step` — the same span,
   18 bytes, scale 0x3000 in the first two bytes and 0.0625 on the result.
+- `the metadata a model container needs survives a write and a read` — the
+  three pairs of `standard_metadata`, read back by key, with the table length
+  computed by hand as 207 bytes and the payload at 224.
+- `an alignment written as metadata decides where the payload starts` — a
+  `general.alignment` pair of 64 must move `data_start` in the reader too.
+- `integer and boolean metadata round-trip through the writer` — signed 8-bit,
+  unsigned 16-bit, boolean and 64-bit values.
+- `the container the inspector prints is a complete version 3 file` — 338
+  bytes, three pairs, payload at 256, pinned so a key-order change fails here.
 - `a non-gguf byte array is rejected` — 24 bytes of junk must not parse.
 - `a truncated payload is rejected` — the same header with the last eight
   payload bytes removed: the header alone still parses, so only the extent

@@ -1,10 +1,11 @@
 # moonbit-lowprec
 
-Low-precision numeric types for MoonBit. Version 0.15.0 ships **IEEE 754
+Low-precision numeric types for MoonBit. Version 0.16.0 ships **IEEE 754
 binary16**, **bfloat16**, **fixed-point**, **affine quantization**, the two
 **8-bit floats**, a **GGUF container reader** down to the K-quant
-super-blocks and a **writer** whose output llama.cpp's own Python tooling
-reads back, with the **Q8_0 and Q4_0 quantizers** that fill it. It includes
+super-blocks and a **writer** that emits a complete version 3 file — metadata
+included — whose output llama.cpp's own Python tooling opens, with the
+**Q8_0 and Q4_0 quantizers** that fill it. It includes
 correctly rounded **addition, subtraction,
 multiplication and division** on both 16-bit float types — computed on the
 significand with no floating-point instruction — **direct conversions** between
@@ -145,9 +146,11 @@ A value is `raw * 2^-frac` in a `width`-bit field, stored in an `Int`.
 
 ### `GGUF` — container reading and writing
 
-`parse_gguf` reads a GGUF v3 header: metadata pairs are skipped except
-`general.alignment`, and the tensor table keeps each name, dimensions, ggml
-type and payload offset. `parse_gguf_header` reads only the fixed 24-byte
+`parse_gguf` reads a GGUF v3 header: the metadata pairs are kept as typed
+values — strings, integers, booleans, and arrays recorded by element type and
+length — with `general.alignment` also deciding where the payload starts, and
+the tensor table keeps each name, dimensions, ggml type and payload offset.
+`parse_gguf_header` reads only the fixed 24-byte
 prefix — magic, version, tensor count, metadata count — so a caller can
 identify and size a file without holding it: useful when the payload is
 hundreds of megabytes. `dequantize_tensor` turns a tensor into binary64 values:
@@ -215,13 +218,25 @@ reader written for the test produces. Its first 24 bytes are in the test
 suite, so the identification path is checked against a file this repository
 did not create.
 
-`build_gguf` runs the other way. It takes an array of `GgufTensorOut` —name,
-dimensions, ggml type, payload — and produces a GGUF v3 container: the 24-byte
-prefix, one entry per tensor, then each payload at an offset aligned to the
-container's own alignment. Metadata is not written, so `kv_count` is zero and
-`data_start` lands right after the table. The fixture's nine payloads survive
-a write-and-read cycle byte for byte, in a container this project formed
-rather than one it received.
+`build_gguf_with_metadata` runs the other way. It takes an array of
+`GgufTensorOut` —name, dimensions, ggml type, payload — and an array of
+`GgufKv`, and produces a GGUF v3 container: the 24-byte prefix with the pair
+count, the pairs themselves, one entry per tensor, then each payload at an
+offset aligned to the container's alignment. A `general.alignment` pair
+overrides the argument, because that is the value a reader will use. The
+fixture's nine payloads survive a write-and-read cycle byte for byte, in a
+container this project formed rather than one it received.
+
+`standard_metadata(architecture, name)` returns the three pairs a loader looks
+for: `general.architecture`, `general.name` and `general.quantization_version`
+= 2, the value llama.cpp writes for the block formats. A container without
+them parses here but is not interchangeable: a loader asks for the
+architecture before it reads a single block. `build_gguf` still writes the
+tensor table alone, for callers that want nothing else.
+
+The sample container is 338 bytes and is checked in as `container.gguf`:
+version 3, two tensors, three pairs, table to 249 bytes, payload at 256, the
+Q8_0 block at 256 and the Q4_0 block at 320.
 
 Two quantizers fill those payloads. `quantize_q8_0` takes 32 values, stores
 `amax / 127` as a binary16 scale and one signed byte per weight rounded half
@@ -235,13 +250,17 @@ The output is checked where it is hardest to fake: by handing the bytes to
 llama.cpp. `tools/check_written.py` does exactly that and prints
 
 ```
-210 bytes, magic b'GGUF'
+338 bytes, magic b'GGUF', 6 metadata keys
+  general.architecture = 'llama'
+  general.name = 'lowprec-emit'
+  general.quantization_version = 2
   block_q8_0 type 8 shape [32] maxerr 0.00390625
   block_q4_0 type 2 shape [32] maxerr 0.0625
-written container: read back by the official package, 0 errors
+written container: architecture, quantization version and payload all read back by the official package, 0 errors
 ```
 
-Both errors are exactly half a quantization step, which is the best a
+The three keys are the container's own; the package adds three of its own
+counters. Both quantizer errors are exactly half a step, which is the best a
 round-to-nearest quantizer can promise, and they come out of the other
 implementation's arithmetic on bytes this one wrote.
 
@@ -266,7 +285,7 @@ each direction for the fp8 pair.
 
 ## Correctness evidence
 
-`moon test` runs eighty-eight tests on `wasm`, `wasm-gc` and `js`, all passing.
+`moon test` runs ninety-two tests on `wasm`, `wasm-gc` and `js`, all passing.
 
 Exhaustive checks, not samples:
 
@@ -303,6 +322,14 @@ Exhaustive checks, not samples:
     unchanged. The two quantizers are measured against half a step on 32
     values, and the bytes they produce are read by the official Python
     package with maximum errors of exactly 0.00390625 and 0.0625.
+13. **Metadata round trip**: the three pairs of `standard_metadata` — a string
+    architecture, a string name, an unsigned version — plus signed, unsigned,
+    boolean and 64-bit values all read back unchanged, and a
+    `general.alignment` pair written as metadata moves the payload start to
+    the next multiple of 64 in the reader as well.
+14. **Complete container**: the 338-byte sample is pinned — version, both
+    counts, a table of 249 bytes, payload at 256 — so a change in key order or
+    length encoding fails here before it reaches another tool.
 
 Targeted tests cover hand-checked rounding directions, division, per-channel
 parameters, integer dot products, clamp edges, SNR agreement with an
@@ -393,9 +420,18 @@ with a significand other than seven is a finite 448, not a NaN.
 `requant` prints the integer multiplier and shift it derived, so the
 quantization arithmetic is inspectable rather than opaque. `q4_0` takes a
 sixteen-bit scale and sixteen packed bytes, `gguf` takes a whole container
-as hex, `emit-gguf` writes a two-tensor container and prints its hex so a
-reader elsewhere can open it, `verify` re-checks the published vectors,
-`selftest` runs seven built-in checks.
+as hex, `emit-gguf` writes a 338-byte container with its metadata and prints
+the hex so a reader elsewhere can open it, `verify` re-checks the published
+vectors, `selftest` runs seven built-in checks.
+
+```
+$ moon run cmd/main --target wasm -- emit-gguf
+gguf v3 kv=3 tensors=2 bytes=338 alignment=32
+  general.architecture=llama
+  general.name=lowprec-emit
+  general.quantization_version=2
+hex=4747554603...
+```
 
 `report` runs the same sine signal through the four rounding modes, which
 is the shortest way to see what rounding costs:
@@ -461,6 +497,9 @@ conversions and quantizers' surrounding layer, is original and Apache-2.0 only.
 - 0.14: `Q2_K` and `Q3_K`, so every K-quant type llama.cpp defines reads here
 - 0.15: `build_gguf`, `quantize_q8_0` and `quantize_q4_0`, so the bytes a
   reader consumes can also be produced and handed back to llama.cpp's tooling
+- 0.16: metadata on both sides — `GgufKv` in the writer, typed pairs in the
+  reader, and `standard_metadata` for the architecture and quantization
+  version a loader requires
 - later: fp8 dot products, and a writer for the K-quant blocks when a caller
   needs to emit them rather than because the format list has gaps
 

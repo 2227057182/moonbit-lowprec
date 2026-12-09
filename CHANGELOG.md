@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.16.0 — 2026-12-09
+
+Metadata on both sides of the container. A file written here now carries the
+pairs a loader reads before it looks at a block, and the reader keeps them
+instead of skipping them.
+
+- `GgufKv` and `GgufValue` describe a metadata pair: unsigned and signed
+  8/16/32/64-bit integers, booleans, strings, and arrays recorded by element
+  type and length.
+- `build_gguf_with_metadata(tensors, kvs, alignment)` writes the pairs into
+  the header, counts them, and places the tensor table after them. A
+  `general.alignment` pair overrides the alignment argument, since that is the
+  value a reader will use.
+- `standard_metadata(architecture, name)` returns `general.architecture`,
+  `general.name` and `general.quantization_version` = 2 — the three a model
+  container needs to be interchangeable. `moon run cmd/main -- emit-gguf`
+  writes them, so the inspector's output is a complete version 3 file of 338
+  bytes: table to 249, payload at 256, Q8_0 at 256, Q4_0 at 320.
+- `parse_gguf` now returns `kvs` as typed values, and `GgufFile::string` /
+  `GgufFile::u32` look one up by key. `general.alignment` still decides the
+  payload start.
+- Float metadata is not written; when read it comes back as `Other` with its
+  type id, which keeps the walk correct without inventing a number through a
+  type this layer does not have.
+- `container.gguf` is the sample the inspector prints, checked in beside the
+  1554-byte fixture.
+- `tools/check_written.py` now asserts the metadata as well as the payload:
+  the official `gguf` reader reports `general.architecture = 'llama'`,
+  `general.quantization_version = 2`, and both blocks within half a step.
+- 92 tests pass on `wasm`, `wasm-gc` and `js`; four are new.
+
 ## 0.15.1 — 2026-12-08
 
 Licensing fix. The K-quant readers carry code ported from llama.cpp's

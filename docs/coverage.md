@@ -75,11 +75,22 @@ significand instead of by widening to binary64.
 The same scan returns no `float8`, `e4m3` or `e5m2` match. `matrixlt/moon-onnx`
 casts tensors through ONNX's `float8` types but does not expose an 8-bit float
 as a store-and-inspect type, and `soehi/gguf`'s block readers decode 4- and
-5-bit integers rather than 8-bit floats. What is missing is not the arithmetic
-(the formats are conversion and storage formats, not compute formats) but the
+5-bit integers rather than 8-bit floats. What was missing in 0.11 was the
 exact decode, the classification predicates, and the rounding behaviour on the
 way back — including E4M3's unusual corner where the largest finite value and
 the NaN share an all-ones exponent.
+
+The arithmetic on these formats is a separate question, and the answer is not
+"missing because nobody thought of it". `xfp8` stores 8-bit floats and converts
+them; a search of the index for a product or a sum over `e4m3` or `e5m2`
+returns nothing, in the same way that binary16 had a conversion path but no
+arithmetic. The reason is worth stating plainly, because it decides how much
+value a dot product here can carry: fp8 is a storage format in inference, and
+the multiply itself is not where the difficulty is — the difficulty is the
+single rounding, the saturation boundary at 448, and the accumulator. Writing
+it on the integer core is what makes it checkable against rational arithmetic,
+and it is what allows the claim that the three backends return the same bits
+rather than three answers that agree to within a step.
 
 ## GGUF block coverage in the ecosystem
 

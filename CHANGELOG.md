@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.17.0 — 2026-12-09
+
+Arithmetic on the 8-bit floats. `E4M3` and `E5M2` could be stored, classified
+and converted; now they multiply, add and subtract, and a dot product over
+either format accumulates to binary32.
+
+- `E4M3::mul` / `add` / `sub` / `neg` and the same four on `E5M2`. Both use
+  the integer core: decode into `m * 2^e`, combine exactly in 64 bits, round
+  once. No float instruction, so all three backends return the same bits.
+- `E4M3` gets its own decoder, `e4m3_parts`. The shared one reads an all-ones
+  exponent as infinity or NaN, which is right for binary16, bfloat16 and
+  `E5M2` but wrong here: `E4M3` spends that exponent on 256 through 448 and
+  reserves only mantissa 7 for NaN. The rational sweep below caught the
+  consequence — a quarter of the format returning NaN from products — on its
+  first run.
+- Overflow saturates at 448 rather than becoming infinity, which `E4M3`
+  cannot store; the value that would round to the NaN pattern, 480, saturates
+  too, so `0x7F` is still the only NaN. `E5M2` keeps IEEE behaviour: overflow
+  gives infinity, `infinity * 0` and `infinity - infinity` give NaN.
+- `e4m3_dot` and `e5m2_dot` sum exact products in binary64 and return
+  binary32. That is not what hardware does — tensor cores accumulate at 24
+  bits — and the documentation says so; this layer's accumulator is wider, and
+  the vectors record what it returns.
+- `moon run cmd/main -- fp8-sweep <e4m3|e5m2> <mul|add|sub>` prints all 65536
+  results as a 256×256 table of hex pairs. `tools/fp8_sweep.py` rebuilds the
+  same table from exact rational arithmetic and compares every entry: 393216
+  results, 0 mismatches. The tests keep a weighted checksum of each table,
+  taken from the reference rather than from this code, so the sweep is pinned
+  on three backends without embedding the answers.
+- `arith e4m3|e5m2 <a> <b>` prints sum, difference and product for one pair.
+- 99 tests pass on `wasm`, `wasm-gc` and `js`; seven are new.
+
 ## 0.16.0 — 2026-12-09
 
 Metadata on both sides of the container. A file written here now carries the

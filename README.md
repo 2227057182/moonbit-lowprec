@@ -1,8 +1,9 @@
 # moonbit-lowprec
 
-Low-precision numeric types for MoonBit. Version 0.16.0 ships **IEEE 754
+Low-precision numeric types for MoonBit. Version 0.17.0 ships **IEEE 754
 binary16**, **bfloat16**, **fixed-point**, **affine quantization**, the two
-**8-bit floats**, a **GGUF container reader** down to the K-quant
+**8-bit floats** with **product, sum and dot product**, a **GGUF container
+reader** down to the K-quant
 super-blocks and a **writer** that emits a complete version 3 file — metadata
 included — whose output llama.cpp's own Python tooling opens, with the
 **Q8_0 and Q4_0 quantizers** that fill it. It includes
@@ -143,6 +144,17 @@ A value is `raw * 2^-frac` in a `width`-bit field, stored in an `Int`.
   `from_float_overflow_nan` turns anything past 480 into NaN instead. E5M2
   overflows to infinity, and both formats flush below half the smallest
   subnormal.
+- `mul`, `add`, `sub` and `neg` on both formats. The significands are
+  combined in 64-bit integers and the result is rounded once, the same way the
+  16-bit types are computed; no float instruction is involved, so the three
+  backends produce the same bits. `E4M3` decodes with its own routine because
+  the shared decoder reads an all-ones exponent as infinity, while here that
+  exponent carries 256 through 448; overflow saturates at 448, and `0x7F`
+  stays the only NaN.
+- `e4m3_dot` and `e5m2_dot` take two vectors and return a binary32 sum of
+  exact products, rounding the running sum at binary64 — the shape a quantized
+  matrix row takes, and the same bits on every backend because no format
+  rounding happens between the products.
 
 ### `GGUF` — container reading and writing
 
@@ -285,7 +297,7 @@ each direction for the fp8 pair.
 
 ## Correctness evidence
 
-`moon test` runs ninety-two tests on `wasm`, `wasm-gc` and `js`, all passing.
+`moon test` runs ninety-nine tests on `wasm`, `wasm-gc` and `js`, all passing.
 
 Exhaustive checks, not samples:
 
@@ -330,14 +342,27 @@ Exhaustive checks, not samples:
 14. **Complete container**: the 338-byte sample is pinned — version, both
     counts, a table of 249 bytes, payload at 256 — so a change in key order or
     length encoding fails here before it reaches another tool.
+15. **FP8 arithmetic**: every one of the 65536 operand pairs of each format
+    against product, sum and difference — 393216 results — compared with an
+    exact-rational reference by `tools/fp8_sweep.py`, which reads the whole
+    table from `fp8-sweep`. The tests keep a weighted checksum of each of the
+    six tables, computed by the reference rather than by this code, so the
+    exhaustive comparison runs on three backends in a second without embedding
+    the answers.
 
 Targeted tests cover hand-checked rounding directions, division, per-channel
 parameters, integer dot products, clamp edges, SNR agreement with an
 independent `Double` computation, all sixteen Q4_0 codes, IEEE special values
 (NaN, infinity, overflow, signed zero), the header of a released model, and
 truncated containers that must be refused. For the 8-bit formats they pin the
-448 boundary at 480, the infinity that E4M3 cannot store, and the tie at
-1.5 × 2^-9 where ties-to-even picks the even pattern.
+448 boundary at 480, the infinity that E4M3 cannot store, the tie at
+1.5 × 2^-9 where ties-to-even picks the even pattern, the pattern `0x79` that
+means 288 rather than NaN, and the saturation of 448 × 2 to 448.
+
+The FP8 sweep found one defect the tables had not: the first version decoded
+`E4M3` with the shared routine, which reads an all-ones exponent as infinity,
+so 256 through 448 — a quarter of the format — came back as NaN from product
+and as zero from sum. The rational reference caught it on the first run.
 
 Two independent routes produce the arithmetic answers: the integer core and
 the `Double`-mediated path. They agree everywhere in the sweeps above, and
@@ -410,12 +435,21 @@ f16 0x3c00 and 0x4200  (1, 3)
 
 $ moon run cmd/main --target wasm -- fp8 e4m3 0x7e
 bits=126 sign=0 exp=15 mant=6 class=normal value=448
+
+$ moon run cmd/main --target wasm -- arith e4m3 0x7e 0x40
+e4m3 0x7e and 0x40  (448, 2)
+  sum        0x7e  448
+  difference 0x7e  448
+  product    0x7e  448
 ```
 
 The `arith` block is the shortest check of the 16-bit arithmetic: 1 and 3 give
 4, -2, 3 and the correctly rounded 1/3, and every value can be confirmed by
 hand. `fp8 e4m3 0x7e` shows the odd corner of E4M3: an exponent of all ones
-with a significand other than seven is a finite 448, not a NaN.
+with a significand other than seven is a finite 448, not a NaN. `fp8-sweep
+e4m3 mul` prints all 65536 products as a 256×256 table of hex pairs, which is
+what `tools/fp8_sweep.py` reads when the reference is asked to confirm every
+one of them.
 
 `requant` prints the integer multiplier and shift it derived, so the
 quantization arithmetic is inspectable rather than opaque. `q4_0` takes a
@@ -500,8 +534,12 @@ conversions and quantizers' surrounding layer, is original and Apache-2.0 only.
 - 0.16: metadata on both sides — `GgufKv` in the writer, typed pairs in the
   reader, and `standard_metadata` for the architecture and quantization
   version a loader requires
-- later: fp8 dot products, and a writer for the K-quant blocks when a caller
-  needs to emit them rather than because the format list has gaps
+- 0.17: fp8 arithmetic — product, sum and difference on the integer core, a
+  separate `E4M3` decoder for the exponent field that carries 256 to 448, and
+  `e4m3_dot` / `e5m2_dot`, every operand pair compared against a rational
+  reference
+- later: a writer for the K-quant blocks when a caller needs to emit them
+  rather than because the format list has gaps
 
 ## License
 

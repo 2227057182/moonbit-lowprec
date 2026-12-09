@@ -14,7 +14,7 @@ moon test --target js
 Expected: `moon check` finishes with no errors; on 0.1.20261023 no warnings,
 on 0.1.20261104 the only output is the deprecation notice for
 `Double::from_int` / `Int64::from_int`. Each test run prints
-`Total tests: 92, passed: 92, failed: 0`. The command-line inspector
+`Total tests: 99, passed: 99, failed: 0`. The command-line inspector
 reproduces the numbers quoted in the proposal:
 
 ```sh
@@ -77,6 +77,43 @@ first 24 bytes are, because that is what the identification path reads.
 49.64783777764896 dB for nearest-even against 43.7 to 44.3 dB for the three
 truncating modes, `verify` prints `vectors 60/60 reproduce`, and `selftest`
 prints `selftest 7/7 passed`.
+
+## The fp8 sweep
+
+The 8-bit arithmetic is the first part of this library that cannot be checked
+against a precomputed table of answers: the tables would hold 393216 entries.
+Instead the implementation prints its results and a reference recomputes them.
+
+```sh
+moon run cmd/main --target wasm -- fp8-sweep e4m3 mul > out/e4m3-mul.txt
+python tools/fp8_sweep.py out/e4m3-mul.txt e4m3 mul
+```
+
+The input is 256 lines of 256 hex pairs: line `a`, column `b`, the pattern
+returned for operands `a` and `b`. The reference in `tools/fp8_sweep.py`
+decodes each pattern to a `Fraction`, does the operation exactly, and rounds
+once to the format — nearest, ties to even, saturating at 448 for `E4M3` and
+overflowing to infinity for `E5M2`. It is not derived from the implementation
+and shares no table with it.
+
+All six combinations — both formats, product, sum and difference — must print
+`65536 pairs, 0 mismatches`:
+
+| format | operation | digest |
+| --- | --- | --- |
+| e4m3 | mul | 113759391 |
+| e4m3 | add | 328918802 |
+| e4m3 | sub | 201048794 |
+| e5m2 | mul | 212533234 |
+| e5m2 | add | 761353029 |
+| e5m2 | sub | 272141441 |
+
+`python tools/fp8_sweep.py --digest e4m3 mul` prints the checksum of the
+reference table alone, and the numbers above are those values: they were
+computed without reading this implementation's output. The tests assert the
+same six checksums, so the exhaustive comparison is part of `moon test` on
+every backend, at the cost of a few seconds rather than a megabyte of
+literals.
 
 ## What each exhaustive test covers
 
@@ -183,6 +220,19 @@ prints `selftest 7/7 passed`.
   bit dropped.
 - `e5m2 reaches e4m3 as the float path does, saturating above 448` — 256
   patterns, with 60 of them saturated.
+- `e4m3 product rounds once at the top of the range` — 448 × 2 saturating,
+  1.5 × 1.5 landing on 2.25, and 256 × 1 staying in the extended exponent.
+- `e4m3 subnormal products round to even` — the tie at 2^-10 between zero and
+  2^-9.
+- `e4m3 sums keep the sign of zero` — `(-0) + (-0)`, `x + (-x)`, and `0x79`
+  summing as 288 rather than as a NaN.
+- `e5m2 follows IEEE 754 where e4m3 cannot` — overflow to infinity,
+  `infinity * 0`, `infinity - infinity`.
+- `fp8 dot products widen to binary32` — 5 and 10 from the arithmetic, NaN
+  propagation, and a shorter second vector.
+- `every e4m3 operand pair matches the rational reference` and
+  `every e5m2 operand pair matches the rational reference` — the six checksums
+  above, 393216 results in total.
 
 ## Where the reference values come from
 
@@ -205,6 +255,14 @@ The fp8 table is produced by `tools/gen_fp8_vectors.py` from `Fraction`
 arithmetic written straight from the two format definitions — no float
 anywhere — so every row is exact and the MoonBit side is compared against
 values it had no part in producing.
+
+The fp8 arithmetic has no such table, because it would need 393216 rows. The
+reference lives in `tools/fp8_sweep.py` instead and runs on demand: it decodes
+both operands to `Fraction`, does the operation exactly, rounds once, and
+compares the result with the table the implementation printed. The six
+checksums in `fp8_arith_wbtest.mbt` are the reference's own sums, not the
+implementation's, which is what lets `moon test` pin the sweep on three
+backends without carrying the answers.
 
 The GGUF fixtures come from `tools/make_gguf_fixtures.py`, which is a separate
 implementation of the container format from the one under test. The block

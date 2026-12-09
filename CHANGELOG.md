@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.20.0 — 2026-12-09
+
+The two tensor types whose payload is this library's own number format. A GGUF
+container can now hold binary16 and bfloat16 weights, written here and read back
+bit for bit.
+
+- `payload_f16(values)` and `payload_bf16(values)` — two bytes per weight,
+  little-endian, rounded by `F16::from_double` and `BF16::from_double`. No
+  blocks, no scales: type 1 and type 30 are the formats themselves.
+- `dequantize_tensor` gains both branches, and `GgufTensor::byte_size` returns
+  `n * 2` for them — without that the payload offsets of every later tensor
+  would be wrong, which is what the third test pins.
+- `emit-gguf-half` writes both tensors over the ramp `(i - 128) / 256 * 1.5` into
+  one 1280-byte container; `tools/check_half.py` compares all 512 patterns with
+  the rounding rules instead of a tolerance, numpy for binary16 and a
+  half-to-even shift for bfloat16. Container checked in as `container_half.gguf`.
+- This is the first check in the project with no error budget at all: the other
+  formats are quantized, so their claim is a bound; these two are exact
+  conversions, so the claim is equality of bits.
+- 110 tests pass on `wasm`, `wasm-gc` and `js`; three are new.
 ## 0.19.0 — 2026-12-09
 
 The other four K-quant super-blocks can now be written. `quantize_q4_k` and

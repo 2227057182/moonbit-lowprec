@@ -1,12 +1,12 @@
 # moonbit-lowprec
 
-Low-precision numeric types for MoonBit. Version 0.19.0 ships **IEEE 754
+Low-precision numeric types for MoonBit. Version 0.20.0 ships **IEEE 754
 binary16**, **bfloat16**, **fixed-point**, **affine quantization**, the two
 **8-bit floats** with **product, sum and dot product**, a **GGUF container
 reader** down to the K-quant
 super-blocks and a **writer** that emits a complete version 3 file — metadata
 included — whose output llama.cpp's own Python tooling opens, with the
-**Q8_0, Q4_0, Q6_K, Q4_K and Q5_K quantizers** that fill it. It includes
+**Q8_0, Q4_0, Q6_K, Q4_K and Q5_K quantizers** that fill it, and the **F16 and BF16 tensor types**, the one payload that is this library's own format. It includes
 correctly rounded **addition, subtraction,
 multiplication and division** on both 16-bit float types — computed on the
 significand with no floating-point instruction — **direct conversions** between
@@ -361,6 +361,34 @@ range-sized step cannot reach the top, and the top of every positive group
 clipped to code 15 — a 0.377 error on the ramp. The unit test caught it; the
 bound on the official reader's values now fails loudly if it comes back.
 
+### Two tensor types that are the library itself
+
+`F16` and `BF16` payloads in a GGUF container are two bytes per weight, no
+blocks, no scales — the number format this module implements, stored as-is.
+`payload_f16` and `payload_bf16` write them with the same rounding as
+`F16::from_double` and `BF16::from_double`, and `dequantize_tensor` reads them
+back through `F16::from_bits` and `BF16::from_bits`.
+
+That makes a different check possible than the block formats allow: bit equality
+rather than a tolerance. `emit-gguf-half` writes both tensors over the ramp
+`(i - 128) / 256 * 1.5`, and `tools/check_half.py` compares every pattern the
+official reader returns with what IEEE 754 binary16 and bfloat16 say the value
+rounds to — numpy for the first, a hand-written half-to-even shift for the
+second.
+
+```
+container 1280 bytes
+  f16_tensor: type 1, 256 values, 512 bytes
+    every pattern is the rounded ramp value (f16)
+  bf16_tensor: type 30, 256 values, 512 bytes
+    every pattern is the rounded ramp value (bf16)
+```
+
+The third test in `gguf_half_wbtest.mbt` is about offsets rather than values: a
+container holds a 512-byte `F16` tensor followed by a `Q8_0` block, so a
+`byte_size` that reported the wrong size for type 1 would misplace everything
+after it. The container is checked in as `container_half.gguf`.
+
 ### Conversions between the formats
 
 The formats convert directly, with integer arithmetic on the patterns rather
@@ -382,7 +410,7 @@ each direction for the fp8 pair.
 
 ## Correctness evidence
 
-`moon test` runs one hundred and seven tests on `wasm`, `wasm-gc` and `js`, all passing.
+`moon test` runs one hundred and ten tests on `wasm`, `wasm-gc` and `js`, all passing.
 
 Exhaustive checks, not samples:
 
@@ -445,6 +473,10 @@ Exhaustive checks, not samples:
     bounds of 0.0166726 and 0.00806594, and every value again the code the rule
     predicts. The checker unpacks the twelve scale bytes itself, so the packed
     six-bit fields are verified against a second implementation of the layout.
+18. **Half-precision tensors**: an `F16` and a `BF16` tensor over the same ramp,
+    read by the official package and compared bit for bit with the rounding
+    rules — 512 patterns each, no tolerance involved, plus a `Q8_0` block behind
+    them to prove the payload offsets are right.
 
 Targeted tests cover hand-checked rounding directions, division, per-channel
 parameters, integer dot products, clamp edges, SNR agreement with an
@@ -553,7 +585,8 @@ sixteen-bit scale and sixteen packed bytes, `gguf` takes a whole container
 as hex, `emit-gguf` writes a 338-byte container with its metadata and prints
 the hex so a reader elsewhere can open it, `emit-gguf-q6k`, `emit-gguf-q4k`
 and `emit-gguf-q5k` do the same for a 434-, 368- and 400-byte container holding
-one K-quant block, `verify` re-checks the published
+one K-quant block, `emit-gguf-half` for a 1280-byte one holding an `F16` and a
+`BF16` tensor, `verify` re-checks the published
 vectors, `selftest` runs seven built-in checks.
 
 ```
@@ -642,6 +675,8 @@ conversions and quantizers' surrounding layer, is original and Apache-2.0 only.
 - 0.19: `quantize_q4_k` and `quantize_q5_k`, the formats whose blocks carry a
   min as well as a scale, closing the write side of every K-quant type the
   reader accepts
+- 0.20: the `F16` and `BF16` tensor types on both sides, so a container can hold
+  this library's own numbers — compared bit for bit, not within a bound
 - later: a quantization search that matches llama.cpp's least-squares choice
   rather than rounding a single scale, and the legacy `Q4_1` / `Q5_1` / `Q8_1`
   blocks

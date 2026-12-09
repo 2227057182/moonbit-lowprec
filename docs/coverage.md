@@ -138,7 +138,15 @@ pairs parses here and is still refused there. Both are written now.
 
 What is still not written, stated rather than implied: float metadata (read
 as `Other` with its type id), and the three legacy blocks (`Q4_1`, `Q5_1`,
-`Q8_1`). Every K-quant type the reader accepts now has a quantizer: `Q2_K` and
+`Q8_1`).
+
+The two payloads that are not blocks at all — type 1 `F16` and type 30 `BF16` —
+went in last, and they are the ones this project is best placed to write. Every
+other format delegates its definition to another implementation; these two are
+IEEE 754 binary16 and the truncated binary32 the bf16 papers describe, which is
+what this module already implements and tests over the full pattern space. So the
+claim changes shape: not "within a bound another tool accepts", but "the bits
+another tool reads are the bits the rounding rule specifies". Every K-quant type the reader accepts now has a quantizer: `Q2_K` and
 `Q3_K` are the remaining two, and they are read-only.
 
 `Q4_K` and `Q5_K` are worth one note because their blocks carry a min as well

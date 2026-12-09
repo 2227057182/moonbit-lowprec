@@ -14,7 +14,7 @@ moon test --target js
 Expected: `moon check` finishes with no errors; on 0.1.20261023 no warnings,
 on 0.1.20261104 the only output is the deprecation notice for
 `Double::from_int` / `Int64::from_int`. Each test run prints
-`Total tests: 107, passed: 107, failed: 0`. The command-line inspector
+`Total tests: 110, passed: 110, failed: 0`. The command-line inspector
 reproduces the numbers quoted in the proposal:
 
 ```sh
@@ -305,6 +305,9 @@ literals.
 - `each q6k super-block carries its own scale` — 512 values in two blocks an
   order of magnitude apart, with the two f16 scales 10x apart and both blocks
   inside the bound.
+- `the two half types share the container with the block formats` — a 512-byte
+  `F16` tensor followed by a `Q8_0` block, so a wrong payload size for type 1
+  would misplace the block.
 - `a written q4k block lands on the codes its rule predicts` and the same for
   `q5k` — the packers re-derive every code from the unpacked sub-scale and min,
   then compare the reader's value with `step * q - offset` to a millionth.
@@ -315,6 +318,30 @@ literals.
 - `each k-quant super-block carries its own two scales` — the same 10x check on
   the scale field of `Q4_K`.
 
+## The two unpacked tensor types
+
+```sh
+moon run cmd/main --target wasm -- emit-gguf-half > out/half.txt
+python tools/check_half.py out/half.txt
+```
+
+The container holds one `F16` tensor and one `BF16` tensor over the ramp
+`(i - 128) / 256 * 1.5`. Both payloads are this module's own format, two bytes
+per weight, so the check is bit equality: every pattern the official reader
+returns must be the one IEEE 754 binary16 (numpy) or bfloat16 (a half-to-even
+shift on the binary32 bits) assigns to that value.
+
+Expected output:
+
+```
+container 1280 bytes
+  f16_tensor: type 1, 256 values, 512 bytes
+    every pattern is the rounded ramp value (f16)
+  bf16_tensor: type 30, 256 values, 512 bytes
+    every pattern is the rounded ramp value (bf16)
+```
+
+The container is checked in as `container_half.gguf`.
 ## Where the reference values come from
 
 The float conversions are checked by their own round-trip and monotonicity

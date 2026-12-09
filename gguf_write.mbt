@@ -514,6 +514,33 @@ pub fn quantize_q5_k(values : Array[Double]) -> Array[Byte] {
   quantize_k_minmax(values, 176, 31, true)
 }
 
+/// Encodes doubles as a `F16` payload: two bytes per weight, little-endian, the
+/// value rounded to binary16 by this module's own conversion. This is the one
+/// tensor type whose payload is the project's own format rather than a block a
+/// second implementation defines, so the interesting check is that the official
+/// reader returns the same values the conversion rule predicts.
+pub fn payload_f16(values : Array[Double]) -> Array[Byte] {
+  let out : Array[Byte] = Array::make(values.length() * 2, Int::to_byte(0))
+  for i = 0; i < values.length(); i = i + 1 {
+    let bits = F16::from_double(values[i]).bits()
+    out[i * 2] = Int::to_byte(bits & 255)
+    out[i * 2 + 1] = Int::to_byte((bits >> 8) & 255)
+  }
+  out
+}
+
+/// Encodes doubles as a `BF16` payload: two bytes per weight, the top half of the
+/// binary32 with this module's rounding, not the truncation some tools use.
+pub fn payload_bf16(values : Array[Double]) -> Array[Byte] {
+  let out : Array[Byte] = Array::make(values.length() * 2, Int::to_byte(0))
+  for i = 0; i < values.length(); i = i + 1 {
+    let bits = BF16::from_double(values[i]).bits()
+    out[i * 2] = Int::to_byte(bits & 255)
+    out[i * 2 + 1] = Int::to_byte((bits >> 8) & 255)
+  }
+  out
+}
+
 /// Quantizes doubles into thirty-two-weight `Q8_0` blocks: one f16 scale per
 /// block at `max / 127`, then 32 signed bytes, each the rounded quotient.
 pub fn quantize_q8_0(values : Array[Double]) -> Array[Byte] {

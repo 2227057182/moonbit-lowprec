@@ -15,6 +15,7 @@ fn usage() -> Unit {
   println("  emit-gguf-q6k            the same with a Q6_K tensor, 210 bytes of codes")
   println("  emit-gguf-q4k            the same with a Q4_K tensor, 144 bytes")
   println("  emit-gguf-q5k            the same with a Q5_K tensor, 176 bytes")
+  println("  emit-gguf-half           one container holding an F16 and a BF16 tensor")
   println("  gguf <hex>              parse a GGUF container and report per tensor")
   println("  report                  compare four rounding modes on a sine signal")
   println("  verify                  check the published reference vectors")
@@ -598,6 +599,29 @@ fn show_emit_gguf_k(kind : String) -> Unit {
   println("hex=" + bytes_hex(bytes))
 }
 
+/// Writes the two unpacked tensor types, `F16` and `BF16`, into one container:
+/// 256 weights each, from a ramp the checker rebuilds exactly. Their payload is
+/// this module's own number format, so the official reader returning the same
+/// values is a check of the conversion as much as of the container.
+fn show_emit_gguf_float16() -> Unit {
+  let values = Array::make(256, 0.0)
+  for i = 0; i < 256; i = i + 1 {
+    values[i] = (Double::from_int(i - 128) / 256.0) * 1.5
+  }
+  let tensors : Array[@lib.GgufTensorOut] = [
+    { name: "f16_tensor", dims: [256], kind: 1, payload: @lib.payload_f16(values) },
+    { name: "bf16_tensor", dims: [256], kind: 30, payload: @lib.payload_bf16(values) },
+  ]
+  let kvs = @lib.standard_metadata("llama", "lowprec-half")
+  let bytes = @lib.build_gguf_with_metadata(tensors, kvs, 32)
+  println(
+    "gguf v3 kv=3 tensors=2 bytes=" + bytes.length().to_string() + " payload=512+512",
+  )
+  println("  tensor 0: f16_tensor  type 1  bytes=" + tensors[0].payload.length().to_string())
+  println("  tensor 1: bf16_tensor type 30 bytes=" + tensors[1].payload.length().to_string())
+  println("hex=" + bytes_hex(bytes))
+}
+
 fn show_emit_gguf() -> Unit {
   let values = Array::make(32, 0.0)
   for i = 0; i < 32; i = i + 1 {
@@ -697,6 +721,8 @@ fn main {
     show_emit_gguf_k("q4k")
   } else if cmd == "emit-gguf-q5k" {
     show_emit_gguf_k("q5k")
+  } else if cmd == "emit-gguf-half" {
+    show_emit_gguf_float16()
   } else if cmd == "gguf" && args.length() >= 3 {
     show_gguf(args[2])
   } else if cmd == "fp8-sweep" && args.length() >= 4 {

@@ -323,6 +323,9 @@ pub fn GgufTensor::byte_size(self : GgufTensor) -> Int {
   let n = self.element_count()
   if self.kind == 0 {
     n * 4
+  } else if self.kind == 1 || self.kind == 30 {
+    // F16 and BF16 store one value per element, in the order the file lists.
+    n * 2
   } else if self.kind == 2 {
     (n / 32) * 18
   } else if self.kind == 6 {
@@ -344,8 +347,10 @@ pub fn GgufTensor::byte_size(self : GgufTensor) -> Int {
   }
 }
 
-/// Dequantizes a tensor into binary64 values. F32 is widened directly; the
-/// block formats go block by block, 32 weights at a time: Q4_0 in 18 bytes,
+/// Dequantizes a tensor into binary64 values. F32 is widened directly and so are
+/// the two unpacked types — F16 in two bytes per weight and BF16 in two bytes
+/// holding the top half of a binary32; the block formats go block by block, 32
+/// weights at a time: Q4_0 in 18 bytes,
 /// Q5_0 in 22 (two bytes of scale, four of high bits, sixteen packed nibbles),
 /// Q8_0 in 34 (two bytes of scale, thirty-two signed bytes), Q4_K in 144,
 /// Q2_K in 84, Q3_K in 110 and Q6_K in 210 for 256 weights (the K-quant
@@ -362,6 +367,17 @@ pub fn dequantize_tensor(
   if t.kind == 0 {
     for i = 0; i < n; i = i + 1 {
       out[i] = Float::reinterpret_from_int(read_u32(bytes, base + i * 4)).to_double()
+    }
+  } else if t.kind == 1 {
+    // F16: two bytes per weight, no block structure — the payload is exactly the
+    // binary16 sequence this module already implements, which is the point.
+    for i = 0; i < n; i = i + 1 {
+      out[i] = F16::from_bits(read_u16(bytes, base + i * 2)).to_double()
+    }
+  } else if t.kind == 30 {
+    // BF16: the top sixteen bits of a binary32, one per element.
+    for i = 0; i < n; i = i + 1 {
+      out[i] = BF16::from_bits(read_u16(bytes, base + i * 2)).to_double()
     }
   } else if t.kind == 2 {
     let blocks = n / 32

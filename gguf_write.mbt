@@ -610,3 +610,79 @@ pub fn quantize_q4_0(values : Array[Double]) -> Array[Byte] {
   }
   out
 }
+
+/// Quantizes doubles into thirty-two-weight blocks of the two legacy types that
+/// carry a min as well as a scale: `Q4_1` (20 bytes) and `Q5_1` (24). Their
+/// weights are unsigned and the block adds `m` instead of subtracting a fixed
+/// offset, so the pair `(d, m)` is a plain affine map over each block of 32.
+///
+/// The rule is the affine one, which is also what the format was designed for:
+/// `d = (max - min) / qmax` and `m = min`, so the smallest weight sits on code 0
+/// and the largest on `qmax`, and every other weight is the rounded quotient in
+/// between. The error per weight is then at most half a step, `(max - min) /
+/// (2 * qmax)`, which the block's two scales state.
+fn quantize_qx_1(values : Array[Double], block_bytes : Int, qmax : Int, five_bit : Bool) -> Array[Byte] {
+  let blocks = values.length() / 32
+  let out : Array[Byte] = Array::make(blocks * block_bytes, Int::to_byte(0))
+  for b = 0; b < blocks; b = b + 1 {
+    let mut hi = values[b * 32]
+    let mut lo = values[b * 32]
+    for j = 0; j < 32; j = j + 1 {
+      let v = values[b * 32 + j]
+      if v > hi {
+        hi = v
+      }
+      if v < lo {
+        lo = v
+      }
+    }
+    let o = b * block_bytes
+    if hi > lo {
+      let scale = F16::from_float(Float::from_double((hi - lo) / Double::from_int(qmax)))
+      let offset = F16::from_float(Float::from_double(lo))
+      let d = scale.to_double()
+      let m = offset.to_double()
+      out[o] = Int::to_byte(scale.bits() & 255)
+      out[o + 1] = Int::to_byte((scale.bits() >> 8) & 255)
+      out[o + 2] = Int::to_byte(offset.bits() & 255)
+      out[o + 3] = Int::to_byte((offset.bits() >> 8) & 255)
+      let qs : Array[Int] = Array::make(32, 0)
+      for j = 0; j < 32; j = j + 1 {
+        qs[j] = if d == 0.0 {
+          0
+        } else {
+          clamp_int(round_half_away((values[b * 32 + j] - m) / d), 0, qmax)
+        }
+      }
+      let nib = if five_bit { o + 8 } else { o + 4 }
+      for j = 0; j < 16; j = j + 1 {
+        out[nib + j] = Int::to_byte((qs[j] & 15) | ((qs[j + 16] & 15) << 4))
+      }
+      if five_bit {
+        for j = 0; j < 16; j = j + 1 {
+          // The fifth bits go the way the reader takes them back: weight j from
+          // bit j of the four qh bytes, weight j + 16 from bit j + 16.
+          if qs[j] >= 16 {
+            out[o + 4 + j / 8] = Int::to_byte(byte_at(out, o + 4 + j / 8) | (1 << (j % 8)))
+          }
+          if qs[j + 16] >= 16 {
+            out[o + 4 + (j + 16) / 8] = Int::to_byte(byte_at(out, o + 4 + (j + 16) / 8) | (1 << ((j + 16) % 8)))
+          }
+        }
+      }
+    }
+  }
+  out
+}
+
+/// Quantizes doubles into thirty-two-weight `Q4_1` blocks: `d`, `m`, and sixteen
+/// nibble bytes with codes 0..15.
+pub fn quantize_q4_1(values : Array[Double]) -> Array[Byte] {
+  quantize_qx_1(values, 20, 15, false)
+}
+
+/// Quantizes doubles into thirty-two-weight `Q5_1` blocks: `d`, `m`, four bytes
+/// of fifth bits and the same sixteen nibble bytes, with codes 0..31.
+pub fn quantize_q5_1(values : Array[Double]) -> Array[Byte] {
+  quantize_qx_1(values, 24, 31, true)
+}

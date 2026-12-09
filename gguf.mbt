@@ -328,8 +328,12 @@ pub fn GgufTensor::byte_size(self : GgufTensor) -> Int {
     n * 2
   } else if self.kind == 2 {
     (n / 32) * 18
+  } else if self.kind == 3 {
+    (n / 32) * 20
   } else if self.kind == 6 {
     (n / 32) * 22
+  } else if self.kind == 7 {
+    (n / 32) * 24
   } else if self.kind == 8 {
     (n / 32) * 34
   } else if self.kind == 10 {
@@ -406,6 +410,39 @@ pub fn dequantize_tensor(
         let high5 = ((packed >> 4) | (((qh >> (j + 16)) & 1) << 4)) - 16
         out[b * 32 + j] = Double::from_int(low5) * scale
         out[b * 32 + j + 16] = Double::from_int(high5) * scale
+      }
+    }
+  } else if t.kind == 3 {
+    // Q4_1: 32 weights in 20 bytes. Unlike Q4_0 the nibbles are unsigned and the
+    // block carries a second f16, `m`, which is added rather than subtracted
+    // from a fixed offset: `d * q + m`, q in 0..15.
+    let blocks = n / 32
+    for b = 0; b < blocks; b = b + 1 {
+      let o = base + b * 20
+      let scale = F16::from_bits(read_u16(bytes, o)).to_double()
+      let offset = F16::from_bits(read_u16(bytes, o + 2)).to_double()
+      for j = 0; j < 16; j = j + 1 {
+        let packed = byte_at(bytes, o + 4 + j)
+        out[b * 32 + j] = Double::from_int(packed & 15) * scale + offset
+        out[b * 32 + j + 16] = Double::from_int(packed >> 4) * scale + offset
+      }
+    }
+  } else if t.kind == 7 {
+    // Q5_1: 32 weights in 24 bytes — the same two f16 as Q4_1, four bytes of
+    // fifth bits (bit j for weight j, bit j + 16 for weight j + 16) and the
+    // sixteen packed nibbles, with q in 0..31.
+    let blocks = n / 32
+    for b = 0; b < blocks; b = b + 1 {
+      let o = base + b * 24
+      let scale = F16::from_bits(read_u16(bytes, o)).to_double()
+      let offset = F16::from_bits(read_u16(bytes, o + 2)).to_double()
+      let qh = read_u32(bytes, o + 4)
+      for j = 0; j < 16; j = j + 1 {
+        let packed = byte_at(bytes, o + 8 + j)
+        let low5 = (packed & 15) | (((qh >> j) & 1) << 4)
+        let high5 = (packed >> 4) | (((qh >> (j + 16)) & 1) << 4)
+        out[b * 32 + j] = Double::from_int(low5) * scale + offset
+        out[b * 32 + j + 16] = Double::from_int(high5) * scale + offset
       }
     }
   } else if t.kind == 8 {

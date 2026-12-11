@@ -165,9 +165,11 @@ A value is `raw * 2^-frac` in a `width`-bit field, stored in an `Int`.
 ### `GGUF` — container reading and writing
 
 `parse_gguf` reads a GGUF v3 header: the metadata pairs are kept as typed
-values — strings, integers, booleans, and arrays recorded by element type and
-length — with `general.alignment` also deciding where the payload starts, and
-the tensor table keeps each name, dimensions, ggml type and payload offset.
+values — strings, integers, booleans, binary32 and binary64 scalars, float
+arrays materialised element by element, and other arrays recorded by element
+type and length — with `general.alignment` also deciding where the payload
+starts, and the tensor table keeps each name, dimensions, ggml type and
+payload offset.
 `parse_gguf_header` reads only the fixed 24-byte
 prefix — magic, version, tensor count, metadata count — so a caller can
 identify and size a file without holding it: useful when the payload is
@@ -251,6 +253,17 @@ for: `general.architecture`, `general.name` and `general.quantization_version`
 them parses here but is not interchangeable: a loader asks for the
 architecture before it reads a single block. `build_gguf` still writes the
 tensor table alone, for callers that want nothing else.
+
+The metadata writer also carries the floating-point pairs a LLaMA header
+needs. `F32` and `F64` scalars encode as GGUF types 6 and 12, and `F32Arr` /
+`F64Arr` write a type-9 array with its element type and count — the shape of
+`llama.attention.layer_norm_rms_epsilon`, `llama.rope.freq_base` and the
+`tokenizer.ggml.scores` table. The reader decodes the same pairs back to
+`Double` and the arrays back to `Array[Double]`, so a normalization parameter
+survives a write-and-read cycle instead of being dropped as `Other`.
+`emit-gguf-float` writes a 832-byte container with sixteen metadata pairs
+including those, and `tools/check_float_meta.py` reads it with the official
+`gguf` package and compares the binary32/binary64 bits, not decimal closeness.
 
 The sample container is 338 bytes and is checked in as `container.gguf`:
 version 3, two tensors, three pairs, table to 249 bytes, payload at 256, the
@@ -525,7 +538,11 @@ Exhaustive checks, not samples:
     architecture, a string name, an unsigned version — plus signed, unsigned,
     boolean and 64-bit values all read back unchanged, and a
     `general.alignment` pair written as metadata moves the payload start to
-    the next multiple of 64 in the reader as well.
+    the next multiple of 64 in the reader as well. Binary32/binary64 scalars
+    and float arrays round-trip bit for bit in the white-box tests, and the
+    832-byte `emit-gguf-float` container is read by the official `gguf` package
+    with the RMSNorm epsilon, rope base, F64 probe and eight score bits
+    unchanged.
 14. **Complete container**: the 338-byte sample is pinned — version, both
     counts, a table of 249 bytes, payload at 256 — so a change in key order or
     length encoding fails here before it reaches another tool.
@@ -676,7 +693,8 @@ and `emit-gguf-q5k` do the same for a 434-, 368- and 400-byte container holding
 one K-quant block, `emit-gguf-half` for a 1280-byte one holding an `F16` and a
 `BF16` tensor, `emit-gguf-legacy` for a 368-byte one holding a `Q4_1` and a
 `Q5_1` tensor, `emit-gguf-small` for a 668-byte one holding a `Q2_K` and a
-`Q3_K` tensor, `verify` re-checks the published
+`Q3_K` tensor, `emit-gguf-float` for an 832-byte one whose metadata carries
+F32/F64 scalars and an F32 score array, `verify` re-checks the published
 vectors, `selftest` runs seven built-in checks.
 
 ```
@@ -773,6 +791,9 @@ conversions and quantizers' surrounding layer, is original and Apache-2.0 only.
 - 0.23: `E4M3::div` and `E5M2::div`, so the 8-bit formats carry all four
   operations — the quotient by long division with a sticky bit, saturation
   where E4M3 has no infinity to return
+- 0.24: float metadata on both sides — F32/F64 scalars and F32/F64 arrays
+  in `put_kv` and `read_value`, so the normalization parameters a LLaMA
+  header carries survive a container round trip
 - later: a quantization search that matches llama.cpp's least-squares choice
   rather than rounding a single scale, so `Q4_K` compresses like llama.cpp's
 

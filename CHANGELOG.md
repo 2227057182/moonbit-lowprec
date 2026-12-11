@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.24.0 — 2026-12-11
+
+Float metadata on both sides. The writer refused F32/F64 metadata and the
+reader reported it as `Other`, so a LLaMA header's normalization parameters
+could not survive a container round trip; this release closes that.
+
+- `GgufValue` gains `F32(Double)`, `F64(Double)`, `F32Arr(Array[Double])`
+  and `F64Arr(Array[Double])`. `put_kv` encodes GGUF types 6 and 12 as
+  little-endian binary32/binary64 and type 9 arrays with their element type
+  and count; `read_value` decodes the same pairs back to `Double` and
+  materialises float arrays. Other array element types stay `Arr(elem, count)`
+  and are skipped, as before.
+- `GgufFile::float` and `GgufFile::float_array` look the pairs up by key,
+  accepting either width. `payload_f32` fills an F32 tensor payload with the
+  same binary32 rounding.
+- `emit-gguf-float` writes an 832-byte container with sixteen metadata pairs:
+  `llama.attention.layer_norm_rms_epsilon` and `llama.rope.freq_base` as
+  binary32, a binary64 probe, and `tokenizer.ggml.scores` as an eight-element
+  binary32 array, plus one F32 tensor. `tools/check_float_meta.py` reads it
+  with the official `gguf` package and compares the bits — epsilon
+  `0x3727C5AC`, freq base `0x461C4000`, the F64 probe exact, all eight score
+  patterns unchanged.
+- Four new white-box tests pin bit-for-bit scalar and array round trips,
+  header-size accounting with payload alignment, and signed-zero/infinity
+  special values. 128 tests pass on `wasm`, `wasm-gc` and `js`; all eight
+  external checkers still pass.
 ## 0.23.0 — 2026-12-09
 
 The fourth operation on the 8-bit formats. `E4M3` and `E5M2` could be added,

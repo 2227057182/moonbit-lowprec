@@ -140,11 +140,13 @@ loader asks for `general.architecture` and `general.quantization_version`
 before it touches a block, so a container with a correct tensor table and no
 pairs parses here and is still refused there. Both are written now.
 
-What is still not written, stated rather than implied: float metadata (read
-as `Other` with its type id), and `Q8_1`. The latter is left out on purpose
-rather than pending: its block holds `d` and a sum of products for the
-dot-product kernels, and a loader never dequantizes it, so a container does not
-contain one to write.
+What is still not written, stated rather than implied: `Q8_1`. It is left out
+on purpose rather than pending: its block holds `d` and a sum of products for
+the dot-product kernels, and a loader never dequantizes it, so a container does
+not contain one to write. Float metadata — binary32 and binary64 scalars and
+their arrays — is written and read since 0.24; the official package reads the
+emitted container's bits unchanged, which is the check that matters for the
+normalization parameters a LLaMA header carries.
 
 `Q4_1` and `Q5_1` went in for the opposite reason. They are the only formats
 whose block stores the affine map outright — two f16 values, `d` and `m`, and a

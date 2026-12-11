@@ -14,7 +14,7 @@ moon test --target js
 Expected: `moon check` finishes with no errors; on 0.1.20261023 no warnings,
 on 0.1.20261104 the only output is the deprecation notice for
 `Double::from_int` / `Int64::from_int`. Each test run prints
-`Total tests: 124, passed: 124, failed: 0`. The command-line inspector
+`Total tests: 128, passed: 128, failed: 0`. The command-line inspector
 reproduces the numbers quoted in the proposal:
 
 ```sh
@@ -42,6 +42,21 @@ errors of exactly 0.00390625 and 0.0625 — half a step each — and exit zero.
 
 The same bytes are checked in as `container.gguf`, so the sample can be opened
 without running anything.
+
+The float-metadata path is checked the same way:
+
+```sh
+moon run cmd/main --target wasm -- emit-gguf-float > out/floatmeta.txt
+python tools/check_float_meta.py out/floatmeta.txt
+```
+
+`emit-gguf-float` writes an 832-byte container with sixteen metadata pairs —
+the RMSNorm epsilon and rope base as binary32, a binary64 probe, an
+eight-element binary32 tokenizer score array and one F32 tensor. The checker
+hands the bytes to the official `gguf` package and compares the raw bits:
+epsilon `0x3727C5AC`, freq base `0x461C4000`, the F64 probe exact, all eight
+score patterns unchanged. This is the check that closes the gap where float
+metadata was dropped on read and refused on write.
 
 The container command needs the file bytes on the command line, because
 the targets this project builds for have no file access:
@@ -252,6 +267,16 @@ literals.
   `general.alignment` pair of 64 must move `data_start` in the reader too.
 - `integer and boolean metadata round-trip through the writer` — signed 8-bit,
   unsigned 16-bit, boolean and 64-bit values.
+- `f32 and f64 metadata scalars survive write and read bit for bit` — the
+  RMSNorm epsilon and rope base as binary32, the F64 probe as an exact double,
+  and the F32 tensor payload dequantized exactly.
+- `float arrays materialise with their element width` — an eight-element
+  binary32 score table and a binary64 array, with the patterns checked.
+- `float metadata accounts for header size and keeps payload aligned` — the
+  writer's size table and the reader's walk agree, so `data_start` does not
+  drift, and the first tensor offset stays zero.
+- `special float values survive as their bit patterns` — infinity and
+  negative zero keep their bits through the metadata path.
 - `the container the inspector prints is a complete version 3 file` — 338
   bytes, three pairs, payload at 256, pinned so a key-order change fails here.
 - `a non-gguf byte array is rejected` — 24 bytes of junk must not parse.

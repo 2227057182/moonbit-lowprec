@@ -2,8 +2,10 @@
 ///
 /// The point is the type layer, so the parser only keeps what a numeric
 /// consumer needs: the tensor table, its ggml types and the location of the
-/// payload. Metadata values are skipped rather than interpreted, except for
-/// `general.alignment`, which decides where the payload starts.
+/// payload. Metadata pairs are kept as typed values — integers, strings,
+/// booleans, binary32/binary64 scalars and float arrays — except for array
+/// element types this layer does not materialise, which stay as
+/// `Arr(elem, count)`; `general.alignment` also decides where the payload starts.
 ///
 /// Supported tensor types: 0 (`F32`) and 2 (`Q4_0`). Anything else is
 /// reported with a byte size of zero instead of being guessed at.
@@ -165,9 +167,11 @@ pub fn bytes_from_hex(s : String) -> Array[Byte] {
   out
 }
 
-/// Reads a metadata value, returning it and the offset just past it. A float
-/// is skipped rather than converted: this layer has no binary32 type, so the
-/// value is reported as `Other` with its type id instead of a wrong number.
+/// Reads a metadata value, returning it and the offset just past it. Binary32
+/// and binary64 scalars are decoded to `Double`; float arrays are materialised
+/// because a tokenizer score table is exactly the kind of value a model header
+/// carries and a caller needs back. Other array element types stay as
+/// `Arr(elem, count)` and are skipped.
 fn read_value(b : Array[Byte], o : Int, vtype : Int) -> (GgufValue, Int) {
   if vtype == 0 {
     (U8(byte_at(b, o)), o + 1)
@@ -183,6 +187,9 @@ fn read_value(b : Array[Byte], o : Int, vtype : Int) -> (GgufValue, Int) {
     (U32(read_u32(b, o)), o + 4)
   } else if vtype == 5 {
     (I32(read_u32(b, o)), o + 4)
+  } else if vtype == 6 {
+    let bits = read_u32(b, o)
+    (F32(Float::reinterpret_from_int(bits).to_double()), o + 4)
   } else if vtype == 7 {
     (Bool(byte_at(b, o) != 0), o + 1)
   } else if vtype == 8 {
@@ -191,11 +198,32 @@ fn read_value(b : Array[Byte], o : Int, vtype : Int) -> (GgufValue, Int) {
   } else if vtype == 9 {
     let elem = read_u32(b, o)
     let count = read_u64(b, o + 4).to_int()
-    (Arr(elem, count), skip_value(b, o, vtype))
+    if elem == 6 {
+      let xs : Array[Double] = []
+      let mut p = o + 12
+      for i = 0; i < count; i = i + 1 {
+        let bits = read_u32(b, p)
+        xs.push(Float::reinterpret_from_int(bits).to_double())
+        p = p + 4
+      }
+      (F32Arr(xs), p)
+    } else if elem == 12 {
+      let xs : Array[Double] = []
+      let mut p = o + 12
+      for i = 0; i < count; i = i + 1 {
+        xs.push(read_u64(b, p).reinterpret_as_double())
+        p = p + 8
+      }
+      (F64Arr(xs), p)
+    } else {
+      (Arr(elem, count), skip_value(b, o, vtype))
+    }
   } else if vtype == 10 {
     (U64(read_u64(b, o)), o + 8)
   } else if vtype == 11 {
     (I64(read_u64(b, o)), o + 8)
+  } else if vtype == 12 {
+    (F64(read_u64(b, o).reinterpret_as_double()), o + 8)
   } else {
     (Other(vtype), skip_value(b, o, vtype))
   }
@@ -302,6 +330,35 @@ pub fn GgufFile::u32(self : GgufFile, key : String) -> Option[Int] {
     if kv.key == key {
       match kv.value {
         U32(v) => return Some(v)
+        _ => ()
+      }
+    }
+  }
+  None
+}
+
+/// Looks up a floating-point metadata scalar by key, accepting both the
+/// binary32 and binary64 GGUF types. This is how a caller reads
+/// `llama.attention.layer_norm_rms_epsilon` and `llama.rope.freq_base`.
+pub fn GgufFile::float(self : GgufFile, key : String) -> Option[Double] {
+  for kv in self.kvs {
+    if kv.key == key {
+      match kv.value {
+        F32(v) | F64(v) => return Some(v)
+        _ => ()
+      }
+    }
+  }
+  None
+}
+
+/// Looks up a floating-point metadata array by key — the tokenizer score table
+/// is the shape this exists for. Both element widths are accepted.
+pub fn GgufFile::float_array(self : GgufFile, key : String) -> Option[Array[Double]] {
+  for kv in self.kvs {
+    if kv.key == key {
+      match kv.value {
+        F32Arr(xs) | F64Arr(xs) => return Some(xs)
         _ => ()
       }
     }

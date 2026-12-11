@@ -20,9 +20,10 @@ pub(all) struct GgufTensorOut {
 }
 
 /// A metadata value. GGUF stores these as typed scalars; this covers the
-/// integer, boolean and string kinds a model header carries. Floating-point
-/// metadata is not written; when one is read it comes back as `Other` with
-/// its type id, so the walk stays correct without inventing a number.
+/// integer, boolean, string and floating-point kinds a model header carries.
+/// Floating-point metadata is what keeps a LLaMA model's normalization
+/// parameters — `layer_norm_rms_epsilon`, `rope.freq_base` and the tokenizer
+/// score table — inside the container instead of dropping them on write.
 pub(all) enum GgufValue {
   U8(Int)
   I8(Int)
@@ -34,8 +35,17 @@ pub(all) enum GgufValue {
   I64(Int64)
   Bool(Bool)
   Str(String)
-  /// An array, kept as element type and length. The elements are not
-  /// materialised, which is enough to walk a tokenizer table.
+  /// A binary32 metadata scalar (GGUF type 6).
+  F32(Double)
+  /// A binary64 metadata scalar (GGUF type 12).
+  F64(Double)
+  /// A binary32 array (GGUF type 9 whose element type is 6), e.g. the
+  /// tokenizer's `scores` table.
+  F32Arr(Array[Double])
+  /// A binary64 array (GGUF type 9 whose element type is 12).
+  F64Arr(Array[Double])
+  /// An array of another element type, kept as element type and length. The
+  /// elements are not materialised, which is enough to walk a tokenizer table.
   Arr(Int, Int)
   /// A type this layer does not interpret, kept as its GGUF type id.
   Other(Int)
@@ -69,6 +79,9 @@ fn gguf_type_id(v : GgufValue) -> Int {
     I32(_) => 5
     Bool(_) => 7
     Str(_) => 8
+    F32(_) => 6
+    F64(_) => 12
+    F32Arr(_) | F64Arr(_) => 9
     Arr(_, _) => 9
     U64(_) => 10
     I64(_) => 11
@@ -80,9 +93,11 @@ fn gguf_value_size(v : GgufValue) -> Int {
   match v {
     U8(_) | I8(_) | Bool(_) => 1
     U16(_) | I16(_) => 2
-    U32(_) | I32(_) => 4
-    U64(_) | I64(_) => 8
+    U32(_) | I32(_) | F32(_) => 4
+    U64(_) | I64(_) | F64(_) => 8
     Str(s) => 8 + s.length()
+    F32Arr(xs) => 12 + 4 * xs.length()
+    F64Arr(xs) => 12 + 8 * xs.length()
     Arr(_, _) => 0
     Other(_) => 0
   }
@@ -132,6 +147,34 @@ fn put_kv(out : Array[Byte], at : Int, kv : GgufKv) -> Int {
       put_u64(out, o, s.length())
       put_ascii(out, o + 8, s)
       o + 8 + s.length()
+    }
+    F32(v) => {
+      put_u32(out, o, Float::from_double(v).reinterpret_as_int())
+      o + 4
+    }
+    F64(v) => {
+      put_i64(out, o, v.reinterpret_as_int64())
+      o + 8
+    }
+    F32Arr(xs) => {
+      put_u32(out, o, 6)
+      put_u64(out, o + 4, xs.length())
+      let mut p = o + 12
+      for x in xs {
+        put_u32(out, p, Float::from_double(x).reinterpret_as_int())
+        p = p + 4
+      }
+      p
+    }
+    F64Arr(xs) => {
+      put_u32(out, o, 12)
+      put_u64(out, o + 4, xs.length())
+      let mut p = o + 12
+      for x in xs {
+        put_i64(out, p, x.reinterpret_as_int64())
+        p = p + 8
+      }
+      p
     }
     Arr(_, _) | Other(_) => abort("this value cannot be written")
   }
@@ -537,6 +580,20 @@ pub fn payload_bf16(values : Array[Double]) -> Array[Byte] {
     let bits = BF16::from_double(values[i]).bits()
     out[i * 2] = Int::to_byte(bits & 255)
     out[i * 2 + 1] = Int::to_byte((bits >> 8) & 255)
+  }
+  out
+}
+
+/// Encodes doubles as an `F32` payload: four bytes per weight, the binary32
+/// rounding the metadata scalars use as well.
+pub fn payload_f32(values : Array[Double]) -> Array[Byte] {
+  let out : Array[Byte] = Array::make(values.length() * 4, Int::to_byte(0))
+  for i = 0; i < values.length(); i = i + 1 {
+    let bits = Float::from_double(values[i]).reinterpret_as_int()
+    out[i * 4] = Int::to_byte(bits & 255)
+    out[i * 4 + 1] = Int::to_byte((bits >> 8) & 255)
+    out[i * 4 + 2] = Int::to_byte((bits >> 16) & 255)
+    out[i * 4 + 3] = Int::to_byte((bits >> 24) & 255)
   }
   out
 }

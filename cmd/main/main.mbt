@@ -18,6 +18,7 @@ fn usage() -> Unit {
   println("  emit-gguf-half           one container holding an F16 and a BF16 tensor")
   println("  emit-gguf-legacy         one container holding a Q4_1 and a Q5_1 tensor")
   println("  emit-gguf-small          one container holding a Q2_K and a Q3_K tensor")
+  println("  emit-gguf-float         metadata with F32/F64 scalars and a float array")
   println("  gguf <hex>              parse a GGUF container and report per tensor")
   println("  report                  compare four rounding modes on a sine signal")
   println("  verify                  check the published reference vectors")
@@ -208,6 +209,31 @@ fn show_q4_0(scale_bits : Int, bytes : Array[Int]) -> Unit {
   println(text)
 }
 
+fn kv_summary(v : @lib.GgufValue) -> String {
+  match v {
+    @lib.U8(x) | @lib.I8(x) | @lib.U16(x) | @lib.I16(x) | @lib.U32(x) | @lib.I32(x) =>
+      x.to_string()
+    @lib.U64(x) | @lib.I64(x) => x.to_string()
+    @lib.Bool(b) => if b { "true" } else { "false" }
+    @lib.Str(s) => "\"" + s + "\""
+    @lib.F32(x) | @lib.F64(x) => x.to_string()
+    @lib.F32Arr(xs) | @lib.F64Arr(xs) => {
+      let mut head = ""
+      let n = if xs.length() < 4 { xs.length() } else { 4 }
+      for i = 0; i < n; i = i + 1 {
+        if i > 0 {
+          head = head + ", "
+        }
+        head = head + xs[i].to_string()
+      }
+      let tail = if xs.length() > 4 { ", ..." } else { "" }
+      "float[" + xs.length().to_string() + "] " + head + tail
+    }
+    @lib.Arr(elem, count) => "array type=" + elem.to_string() + " n=" + count.to_string()
+    @lib.Other(t) => "unsupported type " + t.to_string()
+  }
+}
+
 fn show_gguf(hex : String) -> Unit {
   let bytes = @lib.bytes_from_hex(hex)
   match @lib.parse_gguf(bytes) {
@@ -217,6 +243,9 @@ fn show_gguf(hex : String) -> Unit {
         "  alignment " + f.alignment.to_string() +
         "  tensors " + f.tensors.length().to_string(),
       )
+      for kv in f.kvs {
+        println("  " + kv.key + " = " + kv_summary(kv.value))
+      }
       for i = 0; i < f.tensors.length(); i = i + 1 {
         let t = f.tensors[i]
         let size = t.byte_size()
@@ -689,6 +718,41 @@ fn show_emit_gguf() -> Unit {  let values = Array::make(32, 0.0)
   println("hex=" + bytes_hex(bytes))
 }
 
+/// Writes a container whose metadata carries the float values a LLaMA header
+/// needs: the RMSNorm epsilon and rope base as binary32 scalars, a binary64
+/// probe, and a tokenizer score table as a binary32 array. The single F32
+/// tensor keeps the payload section valid.
+fn show_emit_gguf_float() -> Unit {
+  let scores = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8]
+  let weights = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
+  let kvs = @lib.standard_metadata("llama", "float-meta")
+  kvs.push({ key: "llama.context_length", value: @lib.U32(2048) })
+  kvs.push({ key: "llama.embedding_length", value: @lib.U32(256) })
+  kvs.push({ key: "llama.block_count", value: @lib.U32(2) })
+  kvs.push({ key: "llama.attention.head_count", value: @lib.U32(4) })
+  kvs.push({ key: "llama.attention.head_count_kv", value: @lib.U32(4) })
+  kvs.push({ key: "llama.attention.layer_norm_rms_epsilon", value: @lib.F32(0.00001) })
+  kvs.push({ key: "llama.rope.freq_base", value: @lib.F32(10000.0) })
+  kvs.push({ key: "llama.rope.dimension_count", value: @lib.U32(64) })
+  kvs.push({ key: "tokenizer.ggml.model", value: @lib.Str("llama") })
+  kvs.push({ key: "tokenizer.ggml.bos_token_id", value: @lib.U32(1) })
+  kvs.push({ key: "tokenizer.ggml.eos_token_id", value: @lib.U32(2) })
+  kvs.push({ key: "tokenizer.ggml.scores", value: @lib.F32Arr(scores) })
+  kvs.push({ key: "demo.f64_probe", value: @lib.F64(3.141592653589793) })
+  let tensors : Array[@lib.GgufTensorOut] = [
+    { name: "token_embd.weight", dims: [8], kind: 0, payload: @lib.payload_f32(weights) },
+  ]
+  let bytes = @lib.build_gguf_with_metadata(tensors, kvs, 32)
+  println(
+    "gguf v3 kv=" + kvs.length().to_string() + " tensors=1 bytes=" +
+    bytes.length().to_string() + " alignment=32",
+  )
+  println("  llama.attention.layer_norm_rms_epsilon=0.00001 (f32)")
+  println("  llama.rope.freq_base=10000.0 (f32)")
+  println("  tokenizer.ggml.scores=f32[8] 0.1..0.8")
+  println("  demo.f64_probe=3.141592653589793 (f64)")
+  println("hex=" + bytes_hex(bytes))
+}
 /// Prints every result of one FP8 operation as 256 lines of 256 hex digits:
 /// line `a`, column `b`, the pattern returned for operands `a` and `b`. The
 /// table is dense on purpose, so an external reference can compare all 65536
@@ -775,6 +839,8 @@ fn main {
     show_emit_gguf_small()
   } else if cmd == "emit-gguf-legacy" {
     show_emit_gguf_legacy()
+  } else if cmd == "emit-gguf-float" {
+    show_emit_gguf_float()
   } else if cmd == "gguf" && args.length() >= 3 {
     show_gguf(args[2])
   } else if cmd == "fp8-sweep" && args.length() >= 4 {
